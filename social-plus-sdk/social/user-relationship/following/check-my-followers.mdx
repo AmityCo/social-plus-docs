@@ -1,0 +1,165 @@
+---
+title: "Check My Followers"
+description: "Check which of the users your app shows follow the current user, up to 100 users in one call, to show Follows you and Follow back."
+---
+
+Show **Follows you** and **Follow back** next to any user your app displays: a post author, a member of someone else's followers list, or a profile. `getMyFollowers(userIds)` takes up to 100 user IDs and answers, in one call, which of them follow the current user, with each follow's status, `accepted` or `pending`. Use it to choose a user's follow button, or to know on a Follow tap whether that person already follows the current user. It returns IDs and statuses only: no user profiles and no pages.
+
+| API | Best for | Returns |
+| --- | --- | --- |
+| `getMyFollowers(userIds)` | Checking whether specific users follow the current user, such as the users on a screen | A one-time list of the listed users who follow the current user, with their status |
+| `getAllFollowings()` | Checking whether the current user follows a user | A one-shot list of every user the current user follows, with their status |
+| Follower list query — `getMyFollowers(with:)` (iOS), `getFollowers()` (TypeScript) | Showing the current user's followers, with user profiles, page by page | A paginated live collection of follow relationships |
+
+<Info>
+On iOS, `getMyFollowers(userIds:)` sits next to the existing `getMyFollowers(with:)` follower list. The `userIds:` argument selects this one-time check; the follower list does not change. For the paginated list, see [Get Follower/Following List](./get-follower-following-list).
+</Info>
+
+## Parameters
+
+| Parameter | Type | Required | Platforms | Description |
+| --- | --- | --- | --- | --- |
+| `userIds` | `[String]` (iOS); `string[]` (TypeScript) | Yes | iOS, TypeScript | The IDs of up to 100 users to check. An empty list returns an empty result without a network request. |
+
+Each item in the result has two fields:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `userId` | `String` | The ID of a listed user who follows the current user. Match it against the user IDs you sent. |
+| `status` | `AmityFollowStatus` (iOS); `'accepted' \| 'pending'` (TypeScript) | `accepted` — the user follows the current user. `pending` — the user asked to follow the current user and the request waits for the current user to accept. |
+
+A listed user who is not in the result does not follow the current user. That includes a user ID that doesn't exist, a deleted user, and the current user's own ID. Only `accepted` means the user follows the current user; treat `pending` as not following yet.
+
+The method has no status filter. It always returns `accepted` and `pending` together, most recently changed first. If follow requests are turned off for your network, every entry is `accepted`.
+
+## Check Which Users Follow the Current User
+
+Collect the IDs of the users you show, call `getMyFollowers(userIds)` once, and look up each user in the result. Combine it with [`getAllFollowings()`](./get-all-followings), which tells you whether the current user follows them, to choose the button:
+
+| The user follows the current user (`getMyFollowers`) | The current user follows the user (`getAllFollowings`) | Show |
+| --- | --- | --- |
+| `accepted` | No | **Follows you** and **Follow back** |
+| `accepted` | `accepted` | **Follows you** and **Following** |
+| Missing or `pending` | No | **Follow** |
+| Missing or `pending` | `accepted` | **Following** |
+
+<CodeGroup>
+
+```swift iOS
+let relationship = AmityUserRelationship()
+
+do {
+    let authorIds = Array(Set(posts.map(\.postedUserId)))
+    let followers = try await relationship.getMyFollowers(userIds: authorIds)
+    let followsMe = Set(followers.filter { $0.status == .accepted }.map(\.userId))
+
+    let followings = try await relationship.getAllFollowings()
+    let iFollow = Set(followings.filter { $0.status == .accepted }.map(\.userId))
+
+    for post in posts {
+        let author = post.postedUserId
+        if followsMe.contains(author) && !iFollow.contains(author) {
+            showFollowBackButton(for: post)
+        } else if iFollow.contains(author) {
+            showFollowingButton(for: post)
+        } else {
+            showFollowButton(for: post)
+        }
+    }
+} catch {
+    handleError(error)
+}
+```
+
+```typescript TypeScript
+import { UserRepository } from '@amityco/ts-sdk';
+
+const authorIds = [...new Set(posts.map((post) => post.postedUserId))];
+const followers = await UserRepository.Relationship.getMyFollowers(authorIds);
+const followsMe = new Set(followers.filter((f) => f.status === 'accepted').map((f) => f.userId));
+
+const followings = await UserRepository.Relationship.getAllFollowings();
+const iFollow = new Set(followings.filter((f) => f.status === 'accepted').map((f) => f.userId));
+
+posts.forEach((post) => {
+  const author = post.postedUserId;
+
+  if (followsMe.has(author) && !iFollow.has(author)) showFollowBackButton(post);
+  else if (iFollow.has(author)) showFollowingButton(post);
+  else showFollowButton(post);
+});
+```
+
+</CodeGroup>
+
+## Check More Than 100 Users
+
+A call takes at most 100 user IDs. With more, the call fails with a parameter error: the SDK does not split or cut the list, so no user is wrongly reported as not following. Send longer lists in groups of 100, for example one call per page of a feed or list.
+
+In a paginated feed, check each page's users once and keep the answers in your own map: `true` for each `accepted` user and `false` for every other ID you sent, so a missing key means "not checked yet". If a call fails, leave its IDs unchecked so the next page load checks them again.
+
+<CodeGroup>
+
+```swift iOS
+var followsMe: [String: Bool] = [:]
+
+func checkPage(_ userIds: [String]) async {
+    let unchecked = Array(Set(userIds)).filter { followsMe[$0] == nil }
+    for start in stride(from: 0, to: unchecked.count, by: 100) {
+        let batch = Array(unchecked[start..<min(start + 100, unchecked.count)])
+        guard let followers = try? await relationship.getMyFollowers(userIds: batch) else { continue }
+        let accepted = Set(followers.filter { $0.status == .accepted }.map(\.userId))
+        batch.forEach { followsMe[$0] = accepted.contains($0) }
+    }
+}
+```
+
+```typescript TypeScript
+const followsMe = new Map<string, boolean>();
+
+async function checkPage(userIds: string[]) {
+  const unchecked = [...new Set(userIds)].filter((id) => !followsMe.has(id));
+
+  for (let start = 0; start < unchecked.length; start += 100) {
+    const batch = unchecked.slice(start, start + 100);
+    try {
+      const followers = await UserRepository.Relationship.getMyFollowers(batch);
+      const accepted = new Set(followers.filter((f) => f.status === 'accepted').map((f) => f.userId));
+      batch.forEach((id) => followsMe.set(id, accepted.has(id)));
+    } catch {
+      // Leave this batch unchecked; the next page load checks it again.
+    }
+  }
+}
+```
+
+</CodeGroup>
+
+## Keep Follower Status Current
+
+`getMyFollowers(userIds)` is a one-time call, not a live collection. It keeps nothing on the device and does not notify you when someone follows or unfollows the current user. Each call sends a new request, so call it again when you need fresh answers, for example when the screen reloads or on pull to refresh. Clear your own map first, so every user is checked again.
+
+If the request fails, the call throws (iOS) or rejects (TypeScript) with the server's error.
+
+## Platform Notes
+
+| Platform | Method | Result type |
+| --- | --- | --- |
+| iOS | `AmityUserRelationship().getMyFollowers(userIds:)` | `async throws -> [AmityFollowerUserStatus]`. {/* Requires iOS SDK X.Y.Z or later — fill in at release. */} |
+| TypeScript | `UserRepository.Relationship.getMyFollowers(userIds)` | `Promise<Amity.FollowerUserStatus[]>`. {/* Requires TypeScript SDK X.Y.Z or later — fill in at release. */} |
+
+Not available on Android or Flutter.
+
+## Related Topics
+
+<CardGroup cols={3}>
+  <Card title="Get All Followings" href="./get-all-followings" icon="list-check">
+    Check whether the current user follows a user.
+  </Card>
+  <Card title="Get Follower/Following List" href="./get-follower-following-list" icon="list">
+    Page through followers and followings with user profiles.
+  </Card>
+  <Card title="Follow/Unfollow User" href="./follow-unfollow-user" icon="user-plus">
+    Follow back a user who follows the current user.
+  </Card>
+</CardGroup>
