@@ -8,24 +8,24 @@ Show **Follows you** and **Follow back** next to any user your app displays: a p
 | API | Best for | Returns |
 | --- | --- | --- |
 | `getMyFollowers(userIds)` | Checking whether specific users follow the current user, such as the users on a screen | A one-time list of the listed users who follow the current user, with their status |
-| Follower list query — `getMyFollowers(with:)` (iOS), `getFollowers()` (TypeScript) | Showing the current user's followers, with user profiles, page by page | A paginated live collection of follow relationships |
+| Follower list query — `getMyFollowers()` (Android), `getMyFollowers(with:)` (iOS), `getFollowers()` (TypeScript) | Showing the current user's followers, with user profiles, page by page | A paginated live collection of follow relationships |
 
 <Info>
-On iOS, `getMyFollowers(userIds:)` sits next to the existing `getMyFollowers(with:)` follower list. The `userIds:` argument selects this one-time check; the follower list does not change. For the paginated list, see [Get Follower/Following List](./get-follower-following-list).
+On Android and iOS, `getMyFollowers(userIds)` sits next to the existing `getMyFollowers()` (Android) and `getMyFollowers(with:)` (iOS) follower list. The user IDs argument selects this one-time check; the follower list does not change. For the paginated list, see [Get Follower/Following List](./get-follower-following-list).
 </Info>
 
 ## Parameters
 
 | Parameter | Type | Required | Platforms | Description |
 | --- | --- | --- | --- | --- |
-| `userIds` | `[String]` (iOS); `string[]` (TypeScript) | Yes | iOS, TypeScript | The IDs of up to 100 users to check. An empty list returns an empty result without a network request. |
+| `userIds` | `List<String>` (Android); `[String]` (iOS); `string[]` (TypeScript) | Yes | Android, iOS, TypeScript | The IDs of up to 100 users to check. An empty list returns an empty result without a network request. |
 
 Each item in the result has two fields:
 
 | Field | Type | Description |
 | --- | --- | --- |
 | `userId` | `String` | The ID of a listed user who follows the current user. Match it against the user IDs you sent. |
-| `status` | `AmityFollowStatus` (iOS); `'accepted' \| 'pending'` (TypeScript) | `accepted` — the user follows the current user. `pending` — the user asked to follow the current user and the request waits for the current user to accept. |
+| `status` | `AmityFollowStatus` (Android, iOS); `'accepted' \| 'pending'` (TypeScript) | `accepted` — the user follows the current user. `pending` — the user asked to follow the current user and the request waits for the current user to accept. |
 
 A listed user who is not in the result does not follow the current user. That includes a user ID that doesn't exist, a deleted user, and the current user's own ID. Only `accepted` means the user follows the current user; treat `pending` as not following yet.
 
@@ -43,6 +43,35 @@ Collect the IDs of the users you show, call `getMyFollowers(userIds)` once, and 
 | Missing or `pending` | `accepted` | **Following** |
 
 <CodeGroup>
+
+{/* Android samples are written from the SDK spec (PDT-7426); verify against the Android SDK when it ships. */}
+```kotlin Android
+val relationship = AmityCoreClient.newUserRepository().relationship()
+val authorIds = posts.map { it.getCreatorId() }.distinct()
+
+val disposable = Single.zip(
+    relationship.getMyFollowers(authorIds),
+    relationship.getAllFollowings(),
+) { followers, followings -> followers to followings }
+    .subscribe(
+        { (followers, followings) ->
+            val followsMe = followers.filter { it.status == AmityFollowStatus.ACCEPTED }.map { it.userId }.toSet()
+            val iFollow = followings.filter { it.status == AmityFollowStatus.ACCEPTED }.map { it.userId }.toSet()
+
+            posts.forEach { post ->
+                val author = post.getCreatorId()
+                when {
+                    author in followsMe && author !in iFollow -> showFollowBackButton(post)
+                    author in iFollow -> showFollowingButton(post)
+                    else -> showFollowButton(post)
+                }
+            }
+        },
+        { error ->
+            handleGeneralError(error)
+        },
+    )
+```
 
 ```swift iOS
 let relationship = AmityUserRelationship()
@@ -99,6 +128,24 @@ In a paginated feed, check each page's users once and keep the answers in your o
 
 <CodeGroup>
 
+{/* Android samples are written from the SDK spec (PDT-7426); verify against the Android SDK when it ships. */}
+```kotlin Android
+val followsMe = mutableMapOf<String, Boolean>()
+
+fun checkPage(userIds: List<String>) {
+    userIds.distinct().filter { it !in followsMe }.chunked(100).forEach { batch ->
+        val disposable = relationship.getMyFollowers(batch)
+            .subscribe(
+                { followers ->
+                    val accepted = followers.filter { it.status == AmityFollowStatus.ACCEPTED }.map { it.userId }.toSet()
+                    batch.forEach { followsMe[it] = it in accepted }
+                },
+                { /* Leave this batch unchecked; the next page load checks it again. */ },
+            )
+    }
+}
+```
+
 ```swift iOS
 var followsMe: [String: Bool] = [:]
 
@@ -138,16 +185,17 @@ async function checkPage(userIds: string[]) {
 
 `getMyFollowers(userIds)` is a one-time call, not a live collection. It keeps nothing on the device and does not notify you when someone follows or unfollows the current user. Each call sends a new request, so call it again when you need fresh answers, for example when the screen reloads or on pull to refresh. Clear your own map first, so every user is checked again.
 
-If the request fails, the call throws (iOS) or rejects (TypeScript) with the server's error.
+If the request fails, the call emits an error (Android), throws (iOS), or rejects (TypeScript) with the server's error.
 
 ## Platform Notes
 
 | Platform | Method | Result type |
 | --- | --- | --- |
+| Android | `AmityCoreClient.newUserRepository().relationship().getMyFollowers(userIds)` | `Single<List<AmityFollowerUserStatus>>`. {/* Requires Android SDK X.Y.Z or later — fill in at release. */} |
 | iOS | `AmityUserRelationship().getMyFollowers(userIds:)` | `async throws -> [AmityFollowerUserStatus]`. {/* Requires iOS SDK X.Y.Z or later — fill in at release. */} |
 | TypeScript | `UserRepository.Relationship.getMyFollowers(userIds)` | `Promise<Amity.FollowerUserStatus[]>`. {/* Requires TypeScript SDK X.Y.Z or later — fill in at release. */} |
 
-Not available on Android or Flutter.
+Not available on Flutter.
 
 ## Related Topics
 
