@@ -31,9 +31,68 @@ A listed user who is not in the result does not follow the current user. That in
 
 The method has no status filter. It always returns `accepted` and `pending` together, most recently changed first. If follow requests are turned off for your network, every entry is `accepted`.
 
-## Check Which Users Follow the Current User
+## Check One User
 
-Collect the IDs of the users you show, call `getMyFollowers(userIds)` once, and look up each user in the result. Combine it with [`getAllFollowings()`](./get-all-followings), which tells you whether the current user follows them, to choose the button:
+When the current user taps **Follow**, or opens a profile, check that one user. Send a list with the user's ID, then look for an `accepted` entry. This tells you, for example, whether the person was already a follower when the current user followed them, which you can record in your own analytics.
+
+Check before you call `follow`, so the answer describes the moment of the tap.
+
+<CodeGroup>
+
+{/* Android samples are written from the SDK spec (PDT-7426); verify against the Android SDK when it ships. */}
+```kotlin Android
+val relationship = AmityCoreClient.newUserRepository().relationship()
+
+fun onFollowTapped(userId: String) {
+    val disposable = relationship.getMyFollowers(listOf(userId))
+        .map { followers -> followers.any { it.userId == userId && it.status == AmityFollowStatus.ACCEPTED } }
+        .flatMap { wasAlreadyFollower ->
+            relationship.follow(userId = userId).map { wasAlreadyFollower }
+        }
+        .subscribe(
+            { wasAlreadyFollower ->
+                logFollowEvent(userId, wasAlreadyFollower)
+            },
+            { error ->
+                handleGeneralError(error)
+            },
+        )
+}
+```
+
+```swift iOS
+let relationship = AmityUserRelationship()
+
+func followTapped(userId: String) async {
+    do {
+        let followers = try await relationship.getMyFollowers(userIds: [userId])
+        let wasAlreadyFollower = followers.contains { $0.userId == userId && $0.status == .accepted }
+
+        _ = try await relationship.follow(withUserId: userId)
+        logFollowEvent(userId: userId, wasAlreadyFollower: wasAlreadyFollower)
+    } catch {
+        handleError(error)
+    }
+}
+```
+
+```typescript TypeScript
+import { UserRepository } from '@amityco/ts-sdk';
+
+async function onFollowTapped(userId: string) {
+  const followers = await UserRepository.Relationship.getMyFollowers([userId]);
+  const wasAlreadyFollower = followers.some((f) => f.userId === userId && f.status === 'accepted');
+
+  await UserRepository.Relationship.follow(userId);
+  logFollowEvent(userId, wasAlreadyFollower);
+}
+```
+
+</CodeGroup>
+
+## Check a List of Users
+
+When you show a list of users, such as someone else's [followers or following list](./get-follower-following-list) or the authors of posts, collect the IDs of the users on screen, call `getMyFollowers(userIds)` once, and look up each user in the result. To choose each user's button, combine it with [`getAllFollowings()`](./get-all-followings), which tells you whether the current user follows them:
 
 | The user follows the current user (`getMyFollowers`) | The current user follows the user (`getAllFollowings`) | Show |
 | --- | --- | --- |
@@ -47,10 +106,10 @@ Collect the IDs of the users you show, call `getMyFollowers(userIds)` once, and 
 {/* Android samples are written from the SDK spec (PDT-7426); verify against the Android SDK when it ships. */}
 ```kotlin Android
 val relationship = AmityCoreClient.newUserRepository().relationship()
-val authorIds = posts.map { it.getCreatorId() }.distinct()
+val userIds = usersOnScreen.map { it.getUserId() }.distinct()
 
 val disposable = Single.zip(
-    relationship.getMyFollowers(authorIds),
+    relationship.getMyFollowers(userIds),
     relationship.getAllFollowings(),
 ) { followers, followings -> followers to followings }
     .subscribe(
@@ -58,12 +117,12 @@ val disposable = Single.zip(
             val followsMe = followers.filter { it.status == AmityFollowStatus.ACCEPTED }.map { it.userId }.toSet()
             val iFollow = followings.filter { it.status == AmityFollowStatus.ACCEPTED }.map { it.userId }.toSet()
 
-            posts.forEach { post ->
-                val author = post.getCreatorId()
+            usersOnScreen.forEach { user ->
+                val id = user.getUserId()
                 when {
-                    author in followsMe && author !in iFollow -> showFollowBackButton(post)
-                    author in iFollow -> showFollowingButton(post)
-                    else -> showFollowButton(post)
+                    id in followsMe && id !in iFollow -> showFollowBackButton(user)
+                    id in iFollow -> showFollowingButton(user)
+                    else -> showFollowButton(user)
                 }
             }
         },
@@ -77,21 +136,20 @@ val disposable = Single.zip(
 let relationship = AmityUserRelationship()
 
 do {
-    let authorIds = Array(Set(posts.map(\.postedUserId)))
-    let followers = try await relationship.getMyFollowers(userIds: authorIds)
+    let userIds = Array(Set(usersOnScreen.map(\.userId)))
+    let followers = try await relationship.getMyFollowers(userIds: userIds)
     let followsMe = Set(followers.filter { $0.status == .accepted }.map(\.userId))
 
     let followings = try await relationship.getAllFollowings()
     let iFollow = Set(followings.filter { $0.status == .accepted }.map(\.userId))
 
-    for post in posts {
-        let author = post.postedUserId
-        if followsMe.contains(author) && !iFollow.contains(author) {
-            showFollowBackButton(for: post)
-        } else if iFollow.contains(author) {
-            showFollowingButton(for: post)
+    for user in usersOnScreen {
+        if followsMe.contains(user.userId) && !iFollow.contains(user.userId) {
+            showFollowBackButton(for: user)
+        } else if iFollow.contains(user.userId) {
+            showFollowingButton(for: user)
         } else {
-            showFollowButton(for: post)
+            showFollowButton(for: user)
         }
     }
 } catch {
@@ -102,19 +160,17 @@ do {
 ```typescript TypeScript
 import { UserRepository } from '@amityco/ts-sdk';
 
-const authorIds = [...new Set(posts.map((post) => post.postedUserId))];
-const followers = await UserRepository.Relationship.getMyFollowers(authorIds);
+const userIds = [...new Set(usersOnScreen.map((user) => user.userId))];
+const followers = await UserRepository.Relationship.getMyFollowers(userIds);
 const followsMe = new Set(followers.filter((f) => f.status === 'accepted').map((f) => f.userId));
 
 const followings = await UserRepository.Relationship.getAllFollowings();
 const iFollow = new Set(followings.filter((f) => f.status === 'accepted').map((f) => f.userId));
 
-posts.forEach((post) => {
-  const author = post.postedUserId;
-
-  if (followsMe.has(author) && !iFollow.has(author)) showFollowBackButton(post);
-  else if (iFollow.has(author)) showFollowingButton(post);
-  else showFollowButton(post);
+usersOnScreen.forEach((user) => {
+  if (followsMe.has(user.userId) && !iFollow.has(user.userId)) showFollowBackButton(user);
+  else if (iFollow.has(user.userId)) showFollowingButton(user);
+  else showFollowButton(user);
 });
 ```
 
