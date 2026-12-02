@@ -111,20 +111,20 @@ Configure automatic content screening in the Admin Console. AI moderation runs b
     app.use(express.json());
 
     app.post('/pre-hook', (req, res) => {
-      const { event, data } = req.body;
+      // Verify the ASC-Signature-Key header first (see Pre-Hook Events).
+      const { eventName, data } = req.body;
 
-      if (event === 'post.didCreate') {
-        const { text } = data;
-        const isAllowed = runCustomContentPolicy(text);
+      if (eventName === 'post.shouldCreate') {
+        const isAllowed = runCustomContentPolicy(data);
 
         if (!isAllowed) {
-          // Reject the post
-          return res.status(200).json({ allow: false });
+          // Reject the post; the user's app gets an error with this message
+          return res.status(200).json({ action: 'deny', message: 'This post breaks our content policy.' });
         }
       }
 
       // Allow all other content
-      res.status(200).json({ allow: true });
+      res.status(200).json({ action: 'allow' });
     });
     ```
 
@@ -183,8 +183,8 @@ sequenceDiagram
 
     User->>SDK: createPost(text, images)
     SDK->>Server: POST /posts
-    Server->>PreHook: pre-hook: post.didCreate
-    PreHook-->>Server: { allow: true } or { allow: false }
+    Server->>PreHook: pre-hook: post.shouldCreate
+    PreHook-->>Server: { action: allow } or { action: deny }
     alt Allowed
         Server-->>SDK: 201 Post created
         SDK-->>User: Post appears in feed
@@ -192,7 +192,7 @@ sequenceDiagram
         Server->>Webhook: post.created event
         Webhook-->>Webhook: Log & index
     else Rejected by pre-hook
-        Server-->>SDK: 403 Rejected
+        Server-->>SDK: 400 Deny from prehook
         SDK-->>User: "Post could not be published"
     end
     Note over User: Later — another user flags the post
