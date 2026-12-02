@@ -55552,20 +55552,20 @@ const app = express();
 app.use(express.json());
 
 app.post('/pre-hook', (req, res) => {
-  const { event, data } = req.body;
+  // Verify the ASC-Signature-Key header first (see Pre-Hook Events).
+  const { eventName, data } = req.body;
 
-  if (event === 'post.didCreate') {
-    const { text } = data;
-    const isAllowed = runCustomContentPolicy(text);
+  if (eventName === 'post.shouldCreate') {
+    const isAllowed = runCustomContentPolicy(data);
 
     if (!isAllowed) {
-      // Reject the post
-      return res.status(200).json({ allow: false });
+      // Reject the post; the user's app gets an error with this message
+      return res.status(200).json({ action: 'deny', message: 'This post breaks our content policy.' });
     }
   }
 
   // Allow all other content
-  res.status(200).json({ allow: true });
+  res.status(200).json({ action: 'allow' });
 });
 ```
 
@@ -55612,8 +55612,8 @@ sequenceDiagram
 
     User->>SDK: createPost(text, images)
     SDK->>Server: POST /posts
-    Server->>PreHook: pre-hook: post.didCreate
-    PreHook-->>Server: { allow: true } or { allow: false }
+    Server->>PreHook: pre-hook: post.shouldCreate
+    PreHook-->>Server: { action: allow } or { action: deny }
     alt Allowed
         Server-->>SDK: 201 Post created
         SDK-->>User: Post appears in feed
@@ -55621,7 +55621,7 @@ sequenceDiagram
         Server->>Webhook: post.created event
         Webhook-->>Webhook: Log & index
     else Rejected by pre-hook
-        Server-->>SDK: 403 Rejected
+        Server-->>SDK: 400 Deny from prehook
         SDK-->>User: "Post could not be published"
     end
     Note over User: Later — another user flags the post
@@ -68098,284 +68098,250 @@ Webhook Events provide a powerful way to extend social.plus functionality by rec
 
 ### [Pre-Hook Events](https://learn.social.plus/analytics-and-moderation/social+-apis-and-services/pre-hook-event)
 
-> Implement custom moderation and control workflows with real-time event interception and processing
+> Check, change, or block user actions on your own server before social.plus processes them
 
-Gain granular control over user actions with pre-hook events that allow you to intercept, validate, and modify user interactions before they're processed. Perfect for implementing custom moderation rules, content filtering, and access control policies.
+Pre-hook events let your server decide on a user action before it happens. When a user creates a post, sends a message, joins a community, or takes another supported action, social.plus calls your endpoint first. Your endpoint can let the action go ahead, change its data, or block it. Use this to enforce your own content rules, access policies, or compliance checks in real time.
 
-    Intercept user actions in real-time before they're processed
-    Build custom validation and moderation logic tailored to your needs
-    Receive events via webhooks and respond with custom actions
-    Complete list of interceptable events and their data
-
-## Overview
-
-Pre-hook events enable you to create sophisticated moderation and control systems by intercepting user actions before they're executed. This allows for:
-
-    - **Content Filtering**: Analyze and modify content before publication
-    - **User Behavior Control**: Restrict access based on custom criteria
-    - **Real-time Validation**: Validate data against business rules
-    - **Automated Responses**: Implement graduated response systems
-
-    - **Spam Prevention**: Block suspicious posting patterns
-    - **Content Enhancement**: Auto-correct or enrich user content
-    - **Access Control**: Implement channel-specific permission systems
-    - **Analytics Injection**: Add tracking data to user actions
-
-**Enterprise Feature**: Pre-hook events are available for customers on the Max plan. Contact our sales team to upgrade your plan.
+To turn pre-hook events on or off for your network, contact [social.plus Support](https://ekoapp.atlassian.net/servicedesk/customer/portal/3).
 
 ## How It Works
 
-Pre-hook events create a validation layer between user actions and their execution:
-
 ```mermaid
 graph TB
-    A[User Action] --> B[Pre-Hook Event Triggered]
-    B --> C[Webhook Called]
-    C --> D{Your Custom Logic}
+    A[User action] --> B[social.plus calls your endpoint]
+    B --> C{Your response}
 
-    D -->|Allow| E[Action Proceeds]
-    D -->|Deny| F[Action Blocked]
-    D -->|Modify| G[Modified Action Proceeds]
-    D -->|Timeout| H[Default Action Applied]
+    C -->|allow| D[Action proceeds]
+    C -->|allow with data| E[Action proceeds with your data]
+    C -->|deny| F[Action fails with your message]
+    B -->|timeout, error, or invalid response| G[Your fallback setting applies]
 
-    E --> I[Normal Flow Continues]
-    F --> J[Error Response to User]
-    G --> I
-    H --> K[Fallback Behavior]
-
-    style E fill:#e8f5e8
+    style D fill:#e8f5e8
+    style E fill:#e3f2fd
     style F fill:#ffebee
-    style G fill:#e3f2fd
-    style H fill:#fff3e0
+    style G fill:#fff3e0
 ```
 
-### Response Types
+The user's app waits while social.plus calls your endpoint, so keep your endpoint fast.
 
-Your webhook endpoint must respond with one of these actions:
+## Set Up
+
+    Contact [social.plus Support](https://ekoapp.atlassian.net/servicedesk/customer/portal/3) to turn on pre-hook for your network. The console's **Settings → Pre-hook** page is available once it is on.
+    Create an HTTPS endpoint that accepts a `POST` with a JSON body and answers with JSON. See [The Request](#the-request) and [Respond to a Request](#respond-to-a-request).
+    In the console, open **Settings → Pre-hook** and set:
+    - **Callback URL**: your endpoint's URL.
+    - **Header** (optional): up to 5 headers sent with every request, for example an API key your gateway checks.
+    - **If the call fails**: **Allow the action** or **Deny the action**. See [When Your Endpoint Fails](#when-your-endpoint-fails). The default is **Deny the action**.
+    A secret is created when pre-hook is turned on, but the console doesn't show it. In the **Signing secret** card, select **Regenerate secret** and copy the new secret into your endpoint's configuration. The console shows a secret only once. If you lose it, regenerate it; the old secret stops working right away.
+    Perform a supported action from your app, such as creating a post, and check that your endpoint receives the request and that the action follows your response.
+
+To test locally, expose your endpoint with a tunnel such as ngrok and use the tunnel's HTTPS URL as the callback URL.
+
+## The Request
+
+social.plus sends a `POST` to your callback URL with these headers:
+
+| Header | Value |
+|--------|-------|
+| `Content-Type` | `application/json` |
+| `ASC-Signature-Key` | Base64-encoded HMAC-SHA256 of the raw request body, with your signing secret as the key. See [Verify the Signature](#verify-the-signature). |
+| Your custom headers | The headers you set in the console. A custom header named `Content-Type`, `ASC-Signature-Key`, `ASC-Requester-ID`, `Content-Length`, `Transfer-Encoding`, or `Connection` is not sent. |
+
+The body has three fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `eventName` | string | The action, for example `post.shouldCreate`. See [Supported Events](#supported-events). |
+| `data` | object | The action's request parameters. Its fields depend on the action. Upload events send an empty object. |
+| `actor` | object | The user who made the request: `_id` (social.plus internal ID), `userId` (your user ID), and `ipAddress`. |
+
+```json Example: a user creates a text post in a community
+{
+  "eventName": "post.shouldCreate",
+  "data": {
+    "targetType": "community",
+    "targetId": "6587c1b2a3f4e5d6c7b8a901",
+    "data": {
+      "text": "Check out our new release!"
+    }
+  },
+  "actor": {
+    "_id": "6587c1b2a3f4e5d6c7b8a902",
+    "userId": "user-123",
+    "ipAddress": "203.0.113.10"
+  }
+}
+```
+
+## Verify the Signature
+
+Verify `ASC-Signature-Key` on every request before you act on it:
+
+1. Read the raw request body as bytes, before any JSON parsing.
+2. Compute an HMAC-SHA256 of those bytes, with your signing secret as the key.
+3. Base64-encode the result.
+4. Compare it with the `ASC-Signature-Key` header, using a constant-time comparison.
+
+Sign the raw body, not a re-serialized copy. Parsing the JSON and serializing it again can change key order, spacing, or escaping, and the signature will not match.
+
+```javascript Node.js (Express)
+const crypto = require('crypto');
+const express = require('express');
+
+const app = express();
+// Keep the raw bytes: the signature covers the exact body social.plus sent.
+app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf; } }));
+
+function isValidSignature(rawBody, signature, secret) {
+  const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('base64');
+  const a = Buffer.from(expected);
+  const b = Buffer.from(signature ?? '');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+app.post('/prehook', (req, res) => {
+  if (!isValidSignature(req.rawBody, req.get('ASC-Signature-Key'), process.env.PREHOOK_SECRET)) {
+    return res.status(401).end();
+  }
+
+  const { eventName, data } = req.body;
+  // containsBlockedLink is your own rule.
+  if (eventName === 'post.shouldCreate' && containsBlockedLink(data)) {
+    return res.json({ action: 'deny', message: 'This post contains a blocked link.' });
+  }
+  res.json({ action: 'allow' });
+});
+```
+
+```python Python (Flask)
+import base64
+import hashlib
+import hmac
+import os
+
+from flask import Flask, abort, jsonify, request
+
+app = Flask(__name__)
+SECRET = os.environ["PREHOOK_SECRET"].encode()
+
+@app.post("/prehook")
+def prehook():
+    raw = request.get_data()  # the exact bytes social.plus signed
+    expected = base64.b64encode(hmac.new(SECRET, raw, hashlib.sha256).digest()).decode()
+    if not hmac.compare_digest(expected, request.headers.get("ASC-Signature-Key", "")):
+        abort(401)
+
+    payload = request.get_json()
+    # contains_blocked_link is your own rule.
+    if payload["eventName"] == "post.shouldCreate" and contains_blocked_link(payload["data"]):
+        return jsonify(action="deny", message="This post contains a blocked link.")
+    return jsonify(action="allow")
+```
+
+## Respond to a Request
+
+Answer with a 2xx status, such as `200`, and one of these JSON bodies.
 
 ```json
 { "action": "allow" }
 ```
-    Allow the action to proceed without modification.
+    The action goes ahead unchanged.
 
 ```json
 {
   "action": "allow",
   "data": {
-    "modified_field": "new_value"
+    "targetType": "community",
+    "targetId": "6587c1b2a3f4e5d6c7b8a901",
+    "data": {
+      "text": "Check out our new release! #sponsored"
+    }
   }
 }
 ```
-    Allow the action but modify the data before processing.
+    The action goes ahead with your `data` in place of the request the user sent. `data` replaces the whole request, so return every field, not only the ones you changed. social.plus validates it with the same rules as the original request. If it is not valid, your [fallback setting](#when-your-endpoint-fails) applies: with **Allow the action**, the original request goes ahead; with **Deny the action**, the request fails with status `422`.
 
 ```json
 {
   "action": "deny",
-  "message": "Action denied: Custom reason"
+  "message": "This post contains a blocked link."
 }
 ```
-    Block the action and return an error message to the user.
+    The action fails. The user's app receives status `400` with the error message `Deny from prehook: <your message>`. Always include `message`.
 
-## Getting Started
+## When Your Endpoint Fails
 
-    Configure pre-hook events through the [Network Settings API](https://api-docs.amity.co/#/Network%20Setting/get_api_v3_network_settings_prehook).
+The call fails when your endpoint does not answer in time, cannot be reached, answers with a status other than 2xx, or sends a body that is not one of the responses above. Then the **If the call fails** setting decides:
 
-    Create an HTTPS endpoint to receive and process pre-hook events.
+| Setting | Result |
+|---------|--------|
+| **Allow the action** | The action goes ahead unchecked. Users are not blocked while your endpoint is down. |
+| **Deny the action** (default) | The action fails with status `500` and the error message `There is an error with the prehook`. Nothing goes through unchecked. |
 
-    Specify which events you want to intercept and process.
-
-    Test your webhook with sample events and monitor response times.
-
-### Configuration
-
-```json Enable Pre-Hook Events
-PUT /api/v3/network-settings/prehook
-
-{
-  "enabled": true,
-  "callbackUrl": "https://your-app.com/webhooks/prehook",
-  "defaultAction": "allow",
-  "regenerateKey": false
-}
-```
-
-```json Get Current Configuration
-GET /api/v3/network-settings/prehook
-
-Response:
-{
-  "enabled": true,
-  "callbackUrl": "https://your-app.com/webhooks/prehook",
-  "defaultAction": "allow"
-}
-```
-
-```javascript Signature Verification
-const crypto = require('crypto');
-
-function verifySignature(payload, signature, secretKey) {
-  const expectedSignature = crypto
-    .createHmac('sha256', secretKey)
-    .update(JSON.stringify(payload))
-    .digest('hex');
-
-  return signature === expectedSignature;
-}
-
-// Verify incoming webhook
-if (!verifySignature(payload, headers['x-signature'], secretKey)) {
-  return { status: 401, body: 'Invalid signature' };
-}
-```
-
-```python Python Verification
-import hmac
-import hashlib
-import json
-
-def verify_signature(payload, signature, secret_key):
-  expected_signature = hmac.new(
-    secret_key.encode(),
-    json.dumps(payload).encode(),
-    hashlib.sha256
-  ).hexdigest()
-
-  return signature == expected_signature
-```
-
+social.plus does not retry a failed pre-hook call.
 
 ## Supported Events
 
-    | Event | Triggered When | Available Data |
-    |-------|----------------|----------------|
-    | `message.shouldCreate` | User sends a message | Message content, channel ID, sender |
-    | `message.shouldUpdate` | User edits a message | Updated content, original message |
-    | `message.shouldFlag` | User flags a message | Message data, flag reason |
-    | `message.shouldUnflag` | User removes flag | Message data, flag count |
+| Category | Event | Triggered when |
+|----------|-------|----------------|
+| Message | `message.shouldCreate` | A user sends a message |
+| | `message.shouldUpdate` | A user edits a message |
+| | `message.shouldFlag` | A user flags a message |
+| | `message.shouldUnflag` | A user removes their flag from a message |
+| Channel | `channel.shouldCreate` | A user creates a channel or a conversation |
+| | `channel.shouldUpdate` | A user updates a channel |
+| | `channel.shouldJoin` | A user joins a channel |
+| | `channel.shouldLeave` | A user leaves a channel |
+| Post | `post.shouldCreate` | A user creates a post |
+| | `post.shouldUpdate` | A user edits a post |
+| | `post.shouldFlag` | A user flags a post |
+| | `post.shouldUnflag` | A user removes their flag from a post |
+| Comment | `comment.shouldCreate` | A user creates a comment |
+| | `comment.shouldUpdate` | A user edits a comment |
+| | `comment.shouldFlag` | A user flags a comment |
+| | `comment.shouldUnflag` | A user removes their flag from a comment |
+| Community | `community.shouldCreate` | A user creates a community |
+| | `community.shouldUpdate` | A user updates a community |
+| | `community.shouldJoin` | A user joins a community |
+| Follow | `follow.shouldRequest` | A user follows, or requests to follow, another user |
+| | `follow.shouldUnfollow` | A user unfollows another user |
+| Reaction | `reaction.shouldCreate` | A user adds a reaction |
+| User | `user.shouldUpdate` | A user's profile is updated |
+| | `user.shouldFlag` | A user flags another user |
+| | `user.shouldUnflag` | A user removes their flag from another user |
+| Upload | `image.shouldUpload` | A user uploads an image |
+| | `video.shouldUpload` | A user uploads a video |
+| | `file.shouldUpload` | A user uploads a file |
 
-    **Example Payload:**
-```json
-{
-  "eventName": "message.shouldCreate",
-  "data": {
-    "text": "Hello world!",
-    "channelId": "ch_123",
-    "attachments": [],
-    "metadata": {}
-  },
-  "actor": {
-    "_id": "user_456",
-    "userId": "user_456"
-  }
-}
-```
-
-    | Event | Triggered When | Available Data |
-    |-------|----------------|----------------|
-    | `channel.shouldCreate` | User creates channel | Channel data, creator |
-    | `channel.shouldJoin` | User joins channel | Channel ID, user data |
-    | `channel.shouldLeave` | User leaves channel | Channel ID, user data |
-    | `channel.shouldUpdate` | Channel is updated | Updated channel data |
-
-    **Example Payload:**
-```json
-{
-  "eventName": "channel.shouldJoin",
-  "data": {
-    "channelId": "ch_123",
-    "channelType": "live",
-    "metadata": {}
-  },
-  "actor": {
-    "_id": "user_456",
-    "userId": "user_456"
-  }
-}
-```
-
-    | Event | Triggered When | Available Data |
-    |-------|----------------|----------------|
-    | `post.shouldCreate` | User creates post | Post content, community |
-    | `post.shouldUpdate` | User edits post | Updated content |
-    | `post.shouldDelete` | User deletes post | Post ID, deletion reason |
-    | `post.shouldFlag` | User flags post | Post data, flag details |
-
-    **Example Payload:**
-```json
-{
-  "eventName": "post.shouldCreate",
-  "data": {
-    "text": "Check out this amazing feature!",
-    "communityId": "comm_789",
-    "attachments": [
-      {
-        "type": "image",
-        "url": "https://example.com/image.jpg"
-      }
-    ]
-  },
-  "actor": {
-    "_id": "user_456",
-    "userId": "user_456"
-  }
-}
-```
+Every event uses the same request and response format. For upload events, `data` is empty, so your endpoint can decide only from `eventName` and `actor`.
 
 ## Best Practices
 
-    - **Fast Response Times**: Keep webhook processing under 2 seconds
-    - **Fail-Safe Design**: Default to "allow" on errors to prevent user disruption
-    - **Async Processing**: For complex logic, respond quickly and process asynchronously
-    - **Monitoring**: Track webhook response times and error rates
-    - **Retry Logic**: Implement exponential backoff for external service calls
+    - Answer quickly. The user waits for your response, and a slow answer counts as a failure.
+    - Do slow work, such as logging or analytics, after you respond.
+    - Answer `allow` right away for events you don't check.
+    - Choose the fallback deliberately: **Allow the action** keeps your app usable during an outage; **Deny the action** keeps unchecked content out.
 
-    - **Signature Verification**: Always verify webhook signatures
-    - **HTTPS Only**: Use secure HTTPS endpoints for webhook URLs
-    - **Input Validation**: Validate all incoming event data
-    - **Rate Limiting**: Implement rate limiting on your webhook endpoint
-    - **Logging**: Log all events for debugging and audit purposes
+    - Verify `ASC-Signature-Key` on every request.
+    - Use an HTTPS callback URL.
+    - Keep the signing secret out of source control. Regenerate it if it leaks, then update your endpoint.
 
-    - **Clear Error Messages**: Provide helpful feedback when denying actions
-    - **Consistent Policies**: Apply rules consistently across all users
-    - **Graceful Degradation**: Handle service outages gracefully
-    - **Documentation**: Document your custom rules for transparency
-    - **Appeal Process**: Provide ways for users to appeal automated decisions
+    - Write `deny` messages your app can show or map to a friendly error.
+    - Apply your rules consistently across users.
 
 ## Troubleshooting
 
-    **Timeout Errors**
-    - Ensure webhook responds within 3 seconds
-    - Implement async processing for complex operations
-    - Use caching for frequently accessed data
+    The fallback is **Deny the action** and calls to your endpoint are failing. Check that:
+    - The callback URL is reachable from the internet and uses a valid TLS certificate.
+    - Your endpoint answers with a 2xx status and a body of `{ "action": "allow" }` or `{ "action": "deny", "message": "…" }`.
+    - Your endpoint answers in time. Move slow work out of the request.
 
-    **Invalid Signatures**
-    - Verify webhook URL configuration
-    - Check secret key configuration
-    - Ensure payload is parsed correctly
+    - Compute the HMAC over the raw body bytes, not a parsed and re-serialized object.
+    - Base64-encode the digest; do not hex-encode it.
+    - Read the `ASC-Signature-Key` header.
+    - Use the current secret. Regenerating the secret replaces the old one immediately.
 
-    **Unexpected Behavior**
-    - Check default action configuration
-    - Verify event type filtering
-    - Review webhook response format
-
-    **Local Testing**
-```bash
-# Use ngrok for local webhook testing
-ngrok http 3000
-
-# Update webhook URL in console
-curl -X PUT "https://api.social.plus/api/v3/network-settings/prehook" \
-  -H "Authorization: Bearer YOUR_TOKEN" \
-  -d '{"callbackUrl": "https://your-ngrok-url.ngrok.io/webhook"}'
-```
-
-    **Monitoring Tools**
-    - Set up alerts for webhook failures
-    - Monitor response time metrics
-    - Track action distribution (allow/deny/modify)
-    - Use structured logging for better debugging
-
-**Production Considerations**: Always test pre-hook events thoroughly in a staging environment before deploying to production. Failed or slow webhook responses can impact user experience.
+    `data` replaces the whole request and must pass the same validation. If a field is missing or invalid, the fallback applies, and with **Allow the action** the original request goes ahead. Return the full request with your changes.
 
 ---
 
@@ -69449,7 +69415,7 @@ curl --location --globoff 'https://api.sg.amity.co/api/v4/posts?targetId=COMMUNI
     New post with metadata.originalPostID referencing source. On display, fetch original, render nested.
     Subscribe to webhook (post flagged) then trigger email via external service. See Real-time Events & WebhookEvent docs.
     Store pinned postId in community metadata (e.g. <code>pinPostID</code>) and prepend when rendering feed if present.
-    UI hide non-admin button (weak) OR enforce via Pre-Hook Event (Max package) to reject non-admin create attempts.
+    UI hide non-admin button (weak) OR enforce via Pre-Hook Event to reject non-admin create attempts.
     Client filter after fetching OR use search/posts (beta) filtering by type then show results.
     Capture duration client-side after record; store in message metadata; display using stored value.
     Use Search Post API with <code>postedUserId</code> param (beta feature) to filter.
