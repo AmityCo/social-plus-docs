@@ -176,44 +176,100 @@ usersOnScreen.forEach((user) => {
 
 </CodeGroup>
 
-## Check More Than 100 Users
+## Show Follow Buttons on a Feed
 
-A call takes at most 100 user IDs. With more, the call fails with a parameter error: the SDK does not split or cut the list, so no user is wrongly reported as not following. Send longer lists in groups of 100, for example one call per page of a feed or list.
+A common use is the follow button on each post in a feed: show **Follow back** on authors who already follow the current user. Check the authors one page at a time, as the feed loads:
 
-In a paginated feed, check each page's users once and keep the answers in your own map: `true` for each `accepted` user and `false` for every other ID you sent, so a missing key means "not checked yet". If a call fails, leave its IDs unchecked so the next page load checks them again.
+1. When a page of posts loads, collect the author IDs, remove duplicates, and skip authors you have already checked.
+2. Call `getMyFollowers(userIds)` with up to 100 IDs at a time. With more than 100, the call fails with a parameter error: the SDK does not split or cut the list, so no author is wrongly reported as not following.
+3. Keep the answers in your own map: `true` for each `accepted` author and `false` for every other ID you sent. A missing key means "not checked yet". If a call fails, leave its IDs unchecked so the next page load checks them again.
+4. Call [`getAllFollowings()`](./get-all-followings) to know whom the current user follows, then choose each post's button.
+
+| The current user follows the author (`getAllFollowings`) | The author follows the current user (your map) | Show |
+| --- | --- | --- |
+| `pending` | Any | **Pending** |
+| `accepted` | Any | **Following** |
+| No | `true` | **Follow back** |
+| No | `false` or not checked yet | **Follow** |
+
+Hide the button on the current user's own posts.
 
 <CodeGroup>
 
 {/* Android samples are written from the SDK spec (PDT-7426); verify against the Android SDK when it ships. */}
 ```kotlin Android
 val relationship = AmityCoreClient.newUserRepository().relationship()
-val followsMe = mutableMapOf<String, Boolean>()
+val followsMe = mutableMapOf<String, Boolean>() // author ID → follows the current user; missing = not checked yet
 
-fun checkPage(userIds: List<String>) {
-    userIds.distinct().filter { it !in followsMe }.chunked(100).forEach { batch ->
-        val disposable = relationship.getMyFollowers(batch)
-            .subscribe(
-                { followers ->
-                    val accepted = followers.filter { it.status == AmityFollowStatus.ACCEPTED }.map { it.userId }.toSet()
-                    batch.forEach { followsMe[it] = it in accepted }
-                },
-                { /* Leave this batch unchecked; the next page load checks it again. */ },
-            )
+// Call when a page of posts loads.
+fun updateFollowButtons(posts: List<AmityPost>) {
+    val unchecked = posts.map { it.getCreatorId() }.distinct().filter { it !in followsMe }
+    val checks = unchecked.chunked(100).map { batch ->
+        relationship.getMyFollowers(batch)
+            .doOnSuccess { followers ->
+                val accepted = followers.filter { it.status == AmityFollowStatus.ACCEPTED }.map { it.userId }.toSet()
+                batch.forEach { followsMe[it] = it in accepted }
+            }
+            .ignoreElement()
+            .onErrorComplete() // leave this batch unchecked; the next page load checks it again
     }
+
+    val disposable = Completable.concat(checks)
+        .andThen(relationship.getAllFollowings())
+        .subscribe(
+            { followings ->
+                val myStatus = followings.associate { it.userId to it.status }
+                posts.forEach { post ->
+                    val authorId = post.getCreatorId()
+                    when {
+                        myStatus[authorId] == AmityFollowStatus.PENDING -> showPendingButton(post)
+                        myStatus[authorId] == AmityFollowStatus.ACCEPTED -> showFollowingButton(post)
+                        followsMe[authorId] == true -> showFollowBackButton(post)
+                        else -> showFollowButton(post)
+                    }
+                }
+            },
+            { error ->
+                handleGeneralError(error)
+            },
+        )
 }
 ```
 
 ```swift iOS
 let relationship = AmityUserRelationship()
-var followsMe: [String: Bool] = [:]
+var followsMe: [String: Bool] = [:] // author ID → follows the current user; missing = not checked yet
 
-func checkPage(_ userIds: [String]) async {
-    let unchecked = Array(Set(userIds)).filter { followsMe[$0] == nil }
+// Call when a page of posts loads.
+@MainActor
+func updateFollowButtons(for posts: [AmityPost]) async {
+    let unchecked = Array(Set(posts.map(\.postedUserId))).filter { followsMe[$0] == nil }
     for start in stride(from: 0, to: unchecked.count, by: 100) {
         let batch = Array(unchecked[start..<min(start + 100, unchecked.count)])
+        // Leave a failed batch unchecked; the next page load checks it again.
         guard let followers = try? await relationship.getMyFollowers(userIds: batch) else { continue }
         let accepted = Set(followers.filter { $0.status == .accepted }.map(\.userId))
         batch.forEach { followsMe[$0] = accepted.contains($0) }
+    }
+
+    do {
+        let followings = try await relationship.getAllFollowings()
+        let myStatus = Dictionary(uniqueKeysWithValues: followings.map { ($0.userId, $0.status) })
+
+        for post in posts {
+            let authorId = post.postedUserId
+            if myStatus[authorId] == .pending {
+                showPendingButton(for: post)
+            } else if myStatus[authorId] == .accepted {
+                showFollowingButton(for: post)
+            } else if followsMe[authorId] == true {
+                showFollowBackButton(for: post)
+            } else {
+                showFollowButton(for: post)
+            }
+        }
+    } catch {
+        handleError(error)
     }
 }
 ```
@@ -221,10 +277,11 @@ func checkPage(_ userIds: [String]) async {
 ```typescript TypeScript
 import { UserRepository } from '@amityco/ts-sdk';
 
-const followsMe = new Map<string, boolean>();
+const followsMe = new Map<string, boolean>(); // author ID → follows the current user; missing = not checked yet
 
-async function checkPage(userIds: string[]) {
-  const unchecked = [...new Set(userIds)].filter((id) => !followsMe.has(id));
+// Call when a page of posts loads.
+async function updateFollowButtons(posts: Amity.Post[]) {
+  const unchecked = [...new Set(posts.map((post) => post.postedUserId))].filter((id) => !followsMe.has(id));
 
   for (let start = 0; start < unchecked.length; start += 100) {
     const batch = unchecked.slice(start, start + 100);
@@ -236,10 +293,23 @@ async function checkPage(userIds: string[]) {
       // Leave this batch unchecked; the next page load checks it again.
     }
   }
+
+  const followings = await UserRepository.Relationship.getAllFollowings();
+  const myStatus = new Map(followings.map((f) => [f.userId, f.status]));
+
+  posts.forEach((post) => {
+    const authorId = post.postedUserId;
+    if (myStatus.get(authorId) === 'pending') showPendingButton(post);
+    else if (myStatus.get(authorId) === 'accepted') showFollowingButton(post);
+    else if (followsMe.get(authorId)) showFollowBackButton(post);
+    else showFollowButton(post);
+  });
 }
 ```
 
 </CodeGroup>
+
+On pull to refresh, clear `followsMe` before you call `updateFollowButtons` again, so every author is checked again. After the current user taps a button, call `updateFollowButtons` again for the posts on screen: `getAllFollowings()` already includes the change, so the button updates without checking the authors again.
 
 ## Keep Follower Status Current
 
