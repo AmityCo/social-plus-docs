@@ -18,7 +18,7 @@ On Android and iOS, this method shares its name with the existing follower list.
 
 | Parameter | Type | Required | Platforms | Description |
 | --- | --- | --- | --- | --- |
-| `userIds` | `List<String>` (Android); `[String]` (iOS); `string[]` (TypeScript) | Yes | Android, iOS, TypeScript | The IDs of up to 100 users to check. An empty list returns an empty result without a network request. |
+| `userIds` | `List<String>` (Android); `[String]` (iOS); `string[]` (TypeScript, React Native) | Yes | Android, iOS, TypeScript, React Native | The IDs of up to 100 users to check. An empty list returns an empty result without a network request. More than 100 IDs, an empty ID, or an ID longer than 128 characters fails with a parameter error. |
 
 Each item in the result has two fields:
 
@@ -95,6 +95,7 @@ When you show a list of users, such as someone else's [followers or following li
 
 | The user follows the current user (`getMyFollowers`) | The current user follows the user (`getAllFollowings`) | Show |
 | --- | --- | --- |
+| Any | `pending` | **Pending** |
 | `accepted` | No | **Follows you** and **Follow back** |
 | `accepted` | `accepted` | **Follows you** and **Following** |
 | Missing or `pending` | No | **Follow** |
@@ -113,13 +114,14 @@ val disposable = Single.zip(
     .subscribe(
         { (followers, followings) ->
             val followsMe = followers.filter { it.status == AmityFollowStatus.ACCEPTED }.map { it.userId }.toSet()
-            val iFollow = followings.filter { it.status == AmityFollowStatus.ACCEPTED }.map { it.userId }.toSet()
+            val myStatus = followings.associate { it.userId to it.status }
 
             usersOnScreen.forEach { user ->
                 val id = user.getUserId()
                 when {
-                    id in followsMe && id !in iFollow -> showFollowBackButton(user)
-                    id in iFollow -> showFollowingButton(user)
+                    myStatus[id] == AmityFollowStatus.PENDING -> showPendingButton(user)
+                    myStatus[id] == AmityFollowStatus.ACCEPTED -> showFollowingButton(user)
+                    id in followsMe -> showFollowBackButton(user)
                     else -> showFollowButton(user)
                 }
             }
@@ -139,13 +141,15 @@ do {
     let followsMe = Set(followers.filter { $0.status == .accepted }.map(\.userId))
 
     let followings = try await relationship.getAllFollowings()
-    let iFollow = Set(followings.filter { $0.status == .accepted }.map(\.userId))
+    let myStatus = Dictionary(uniqueKeysWithValues: followings.map { ($0.userId, $0.status) })
 
     for user in usersOnScreen {
-        if followsMe.contains(user.userId) && !iFollow.contains(user.userId) {
-            showFollowBackButton(for: user)
-        } else if iFollow.contains(user.userId) {
+        if myStatus[user.userId] == .pending {
+            showPendingButton(for: user)
+        } else if myStatus[user.userId] == .accepted {
             showFollowingButton(for: user)
+        } else if followsMe.contains(user.userId) {
+            showFollowBackButton(for: user)
         } else {
             showFollowButton(for: user)
         }
@@ -163,11 +167,12 @@ const followers = await UserRepository.Relationship.getMyFollowers(userIds);
 const followsMe = new Set(followers.filter((f) => f.status === 'accepted').map((f) => f.userId));
 
 const followings = await UserRepository.Relationship.getAllFollowings();
-const iFollow = new Set(followings.filter((f) => f.status === 'accepted').map((f) => f.userId));
+const myStatus = new Map(followings.map((f) => [f.userId, f.status]));
 
 usersOnScreen.forEach((user) => {
-  if (followsMe.has(user.userId) && !iFollow.has(user.userId)) showFollowBackButton(user);
-  else if (iFollow.has(user.userId)) showFollowingButton(user);
+  if (myStatus.get(user.userId) === 'pending') showPendingButton(user);
+  else if (myStatus.get(user.userId) === 'accepted') showFollowingButton(user);
+  else if (followsMe.has(user.userId)) showFollowBackButton(user);
   else showFollowButton(user);
 });
 ```
@@ -321,6 +326,7 @@ If the request fails, the call emits an error (Android), throws (iOS), or reject
 | Android | `AmityCoreClient.newUserRepository().relationship().getMyFollowers(userIds)` | `Single<List<AmityFollowerUserStatus>>`. {/* Requires Android SDK X.Y.Z or later — fill in at release. */} |
 | iOS | `AmityUserRelationship().getMyFollowers(userIds:)` | `@MainActor async throws -> [AmityFollowerUserStatus]`: call it from the main actor, as with `getAllFollowings()`. {/* Requires iOS SDK X.Y.Z or later — fill in at release. */} |
 | TypeScript | `UserRepository.Relationship.getMyFollowers(userIds)` | `Promise<Amity.FollowerUserStatus[]>`. {/* Requires TypeScript SDK X.Y.Z or later — fill in at release. */} |
+| React Native | `UserRepository.Relationship.getMyFollowers(userIds)` | `Promise<Amity.FollowerUserStatus[]>`, the same as TypeScript: the React Native SDK takes the TypeScript SDK's code. {/* Requires React Native SDK X.Y.Z or later — fill in at release. */} |
 
 Not available on Flutter.
 
