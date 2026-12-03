@@ -16,11 +16,10 @@ await ChannelRepository.Moderation.addRole(channelId, 'channel-moderator', [user
 await ChannelRepository.Moderation.removeRole(channelId, 'channel-moderator', [userId]);
 
 // Query members by role
-const mods = ChannelRepository.Membership.getMembers({
-  channelId,
-  roles: ['channel-moderator'],
-});
-mods.on('dataUpdated', (members) => renderModeratorList(members));
+const unsubscribe = ChannelRepository.Membership.getMembers(
+  { channelId, roles: ['channel-moderator'] },
+  ({ data: members }) => renderModeratorList(members),
+);
 ```
 Full walkthrough below ↓
 </Accordion>
@@ -104,16 +103,16 @@ try {
   <Step title="Query members and filter by role">
     ```typescript
     // All members
-    const members = ChannelRepository.Membership.getMembers({ channelId });
-    members.on('dataUpdated', (list) =>
-      list.forEach(m => console.log(m.userId, m.roles))
+    const unsubscribeMembers = ChannelRepository.Membership.getMembers(
+      { channelId },
+      ({ data: list }) => list.forEach(m => console.log(m.userId, m.roles)),
     );
 
     // Only moderators
-    const mods = ChannelRepository.Membership.getMembers({
-      channelId,
-      roles: ['channel-moderator', 'channel-owner'],
-    });
+    const unsubscribeMods = ChannelRepository.Membership.getMembers(
+      { channelId, roles: ['channel-moderator', 'channel-owner'] },
+      ({ data: mods }) => renderModeratorList(mods),
+    );
     ```
 
     → [Query Channel Members](/social-plus-sdk/chat/conversation-management/members/query-members)
@@ -124,14 +123,24 @@ try {
     ```typescript
     import { ChannelRepository } from '@amityco/ts-sdk';
 
-    const { data: membership } = await ChannelRepository.Membership.getMembers(channelId, currentUserId);
-    const canModerate = membership.roles.some(
-      r => r === 'channel-moderator' || r === 'channel-owner'
-    );
+    const unsubscribe = ChannelRepository.Membership.getMembers(
+      { channelId, roles: ['channel-moderator', 'channel-owner'] },
+      ({ data: members, loading, hasNextPage, onNextPage }) => {
+        if (loading) return;
+        const me = members.find(m => m.userId === currentUserId);
+        if (!me && hasNextPage) {
+          onNextPage?.();
+          return;
+        }
+        const canModerate = !!me && me.roles.some(
+          r => r === 'channel-moderator' || r === 'channel-owner'
+        );
 
-    if (canModerate) {
-      showModerationControls();
-    }
+        if (canModerate) {
+          showModerationControls();
+        }
+      },
+    );
     ```
 
     <Note>The SDK also enforces permissions server-side — the role check in your UI is purely for UX, not security. Non-moderators receive a permission error if they somehow trigger a moderation action.</Note>
