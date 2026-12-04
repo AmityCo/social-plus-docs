@@ -19895,6 +19895,7 @@ Whether a follow becomes `accepted` immediately or starts as `pending` is determ
 | Get another user's follow counts and status | Yes | Yes | Yes | Yes |
 | Query followers and following | Yes | Yes | Yes | Yes |
 | Get all followings with follow status as a one-shot list | Yes | Yes | Yes | Not available |
+| Check which of up to 100 users follow the current user | Yes | Yes | Yes | Not available |
 | Block and unblock users | Yes | Yes | Yes | Yes |
 | Query paginated blocked users | Yes | Yes | Yes | Yes |
 | Get all blocked users as a one-shot list | Yes | Yes | Yes | Not available in the Flutter public repository |
@@ -19908,7 +19909,9 @@ Use the live or paginated APIs for user-facing screens:
 - Follower/following lists: people lists with pagination and refresh behavior.
 - Blocked users: a settings screen where users can review and unblock accounts.
 
-Use `getAllFollowings()` when you need the follow status of many users at once, such as the authors, commenters, or members on screen. It returns up to 5,000 user IDs with their follow status, and the SDK keeps the result for 5 minutes. See [Get All Followings](./following/get-all-followings).
+Use `getAllFollowings()` when you need the follow status of many users at once, such as the authors, commenters, or members on screen. It returns up to 5,000 user IDs with their follow status, and the SDK caches the result. See [Get All Followings](./following/get-all-followings).
+
+Use `getMyFollowers(userIds)` to check which of up to 100 users follow the current user, such as the users on screen, to show **Follow back**. It is a one-time call and keeps nothing on the device. See [Check My Followers](./following/check-my-followers).
 
 Use `getAllBlockedUsers()` only when you need a one-shot block list for local decisions. It returns up to 100 blocked users on TypeScript, iOS, and Android, and the SDK caches the result briefly.
 
@@ -19921,6 +19924,7 @@ Do not rely on this overview for feed visibility, search visibility, comment per
     Read follow status and follow counts.
     Query paginated relationship lists.
     Get every follow and its status in one call.
+    Check which users follow the current user.
     Block or unblock another user.
     Query the current user's blocked-user list.
     Query the reverse direction — users who blocked you.
@@ -29845,14 +29849,16 @@ Use follower and following list APIs when you need to show people lists, pending
 
 Status filters use `accepted`, `pending`, or `all` where the platform exposes them. TypeScript and Flutter support status filters on target-user follower/following builders. iOS and Android support status filters on the current user's follower/following builders; use their target-user builders when you need another user's accepted social graph without a status filter.
 
+To check whether specific users follow the current user without loading the list, use [Check My Followers](./check-my-followers). On Android and iOS it is a `getMyFollowers` overload that takes user IDs and returns IDs and statuses once, with no pages.
+
 ## Parameters
 
-| Operation | Parameter | Required | Description |
-| --- | --- | --- | --- |
-| Get followers | `userId` / `targetUserId` | Platform-dependent | Target user whose followers should be queried. iOS and Android status-filter snippets use current-user builders. |
-| Get following | `userId` / `targetUserId` | Platform-dependent | Target user whose following list should be queried. iOS status-filter snippet uses the current-user builder. |
-| Both lists | `status` / status filter | No | Relationship status filter such as accepted, pending, or all where exposed. |
-| Both lists | `limit` / page size | No | Page size for paginated follower or following lists. |
+| Operation | Parameter | Required | Platforms | Description |
+| --- | --- | --- | --- | --- |
+| Get followers | `userId` / `targetUserId` | Platform-dependent | Android, iOS, TypeScript, Flutter | Target user whose followers should be queried. iOS and Android status-filter snippets use current-user builders. |
+| Get following | `userId` / `targetUserId` | Platform-dependent | Android, iOS, TypeScript, Flutter | Target user whose following list should be queried. iOS status-filter snippet uses the current-user builder. |
+| Both lists | `status` / status filter | No | Android, iOS, TypeScript, Flutter | Relationship status filter such as accepted, pending, or all where exposed. |
+| Both lists | `limit` / page size | No | TypeScript, Flutter | Page size for paginated follower or following lists. |
 
 ## Get Followers
 
@@ -30011,6 +30017,7 @@ final relationships = page.data;
     Change a relationship.
     Read counts and status.
     Process pending followers.
+    Check which users follow the current user.
 
 ---
 
@@ -52856,6 +52863,25 @@ const unsubscriber = UserRepository.Relationship.getFollowInfo(
 ```
 
     Full reference → [Get Connection Status](/social-plus-sdk/social/user-relationship/following/get-connection-status)
+    When you show a list of users, such as someone else's followers or the authors of posts, check the users on screen in one call. `getMyFollowers(userIds)` tells you which of up to 100 users follow the current user. `getAllFollowings()` tells you whom the current user follows. Show **Follow back** when a user follows the current user and the current user doesn't follow them.
+
+    How you call it depends on the screen. On a profile, or when the current user taps **Follow**, check one ID. On a plain list, send the IDs on screen in groups of up to 100. On a paged list or feed, check each page as it loads and keep the answers in your own map.
+
+```typescript
+import { UserRepository } from '@amityco/ts-sdk';
+
+// Up to 100 IDs per call
+const userIds = [...new Set(usersOnScreen.map((user) => user.userId))];
+const followers = await UserRepository.Relationship.getMyFollowers(userIds);
+const followsMe = new Set(
+  followers.filter((f) => f.status === 'accepted').map((f) => f.userId),
+);
+
+const followings = await UserRepository.Relationship.getAllFollowings();
+const iFollow = new Map(followings.map((f) => [f.userId, f.status]));
+```
+
+    Full reference → [Check My Followers](/social-plus-sdk/social/user-relationship/following/check-my-followers) · [Get All Followings](/social-plus-sdk/social/user-relationship/following/get-all-followings)
     Query paginated lists of a user's followers and the users they follow.
 
 ```typescript
@@ -52923,6 +52949,10 @@ setState(data.status); // 'accepted' or 'pending'
 
 **Expecting follows to return after unblock** — Blocking removes the follow relationship in both directions, including pending requests, so you don't need to call `unfollow` first. Unblocking does not restore it: the users must follow each other again.
 
+**Counting a follow request as a follower** — `getMyFollowers(userIds)` also returns `pending` entries for requests the current user hasn't accepted. Only `accepted` means the user follows the current user.
+
+**Sending more than 100 IDs in one call** — `getMyFollowers(userIds)` fails with a parameter error and returns nothing. Send the IDs in groups of up to 100.
+
 **Querying the full follower list on profile load** — Large accounts can have thousands of followers. Only fetch a count for the profile header, and paginate the full list on demand.
 
 ## Best Practices
@@ -52934,7 +52964,10 @@ setState(data.status); // 'accepted' or 'pending'
     - Show the connection status in a single CTA button: "Follow" → "Requested" → "Following"
     - Display mutual followers ("3 people you follow also follow this account") to drive trust
     - Add empty states for users with 0 followers/following — show suggestions instead of a blank list
-    - Cache the current user's following list locally for fast "is following" checks without a network call
+    - Check only the users already loaded for **Follow back**. Users further down get checked when their page loads
+    - A row's **Follow back** status arrives a moment after the row appears. Reserve space for the button so the rows below don't move when it changes
+    - Refresh who follows the current user on reload or pull to refresh. The app isn't notified when someone follows the current user
+    - Use `getAllFollowings()` for "is following" checks. The SDK caches the result, so repeat checks don't need a network call
     - Paginate follower/following lists — request 30 at a time
     - Observe user Live Objects sparingly — only subscribe when the profile screen is active
 
@@ -53087,7 +53120,9 @@ const unsubscriber = UserRepository.Relationship.getFollowInfo(
 );
 ```
 
-    Full reference → [Get Connection Status](/social-plus-sdk/social/user-relationship/following/get-connection-status) · [Follow / Unfollow User](/social-plus-sdk/social/user-relationship/following/follow-unfollow-user)
+    For a page of user cards, check the whole page at once instead of calling `getFollowInfo` for each card. Use `getAllFollowings()` for whom the current user follows, and `getMyFollowers(userIds)` for who follows the current user, so you can show **Follow back**.
+
+    Full reference → [Get Connection Status](/social-plus-sdk/social/user-relationship/following/get-connection-status) · [Follow / Unfollow User](/social-plus-sdk/social/user-relationship/following/follow-unfollow-user) · [Get All Followings](/social-plus-sdk/social/user-relationship/following/get-all-followings) · [Check My Followers](/social-plus-sdk/social/user-relationship/following/check-my-followers)
     Combine multiple signals to suggest relevant connections: mutual followers, shared community membership, and activity patterns.
 
 ```typescript TypeScript
