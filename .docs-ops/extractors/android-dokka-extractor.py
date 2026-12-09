@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Android Dokka GFM-based surface extractor — v0.3.0-dokka-overloads
+Android Dokka GFM-based surface extractor — v0.3.1-dokka-property-types
 
 Reads the `dokkaGfm` output from `amity-sdk/build/dokka/gfm/` and emits
 `.docs-ops/sdk-surface/android-from-dokka.json` matching the same schema as
@@ -43,7 +43,7 @@ SDK_ROOT     = REPO_ROOT / "Amity-Social-Cloud-SDK-Android"
 GFM_ROOT     = SDK_ROOT / "amity-sdk" / "build" / "dokka" / "gfm" / "amity-sdk"
 OUTPUT       = DOCS_OPS / "sdk-surface" / "android-from-dokka.json"
 
-EXTRACTOR_VERSION = "0.3.0-dokka-overloads"
+EXTRACTOR_VERSION = "0.3.1-dokka-property-types"
 
 # Only include packages under these prefixes (mirrors Dokka suppress rules
 # from build.gradle: all com.amity.socialcloud.sdk.{chat,common,core,entity,
@@ -136,10 +136,23 @@ def _unquoted(text: str):
                 quote = None
             elif char == chr(92):
                 escaped = True
-        elif char in ('"', "'"):
+        elif char in ('"', "'", "`"):
             quote = char
         else:
             yield index, char
+
+
+def _declared_type(text: str) -> str:
+    """Keep type annotations and discard a Kotlin initializer or default expression."""
+    depth = 0
+    for index, char in _unquoted(text):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "=" and depth == 0:
+            return text[:index].strip()
+    return text.strip()
 
 
 def _parameters(text: str) -> list[dict] | None:
@@ -166,7 +179,7 @@ def _parameters(text: str) -> list[dict] | None:
         match = re.fullmatch(r"\s*(?:vararg\s+)?(\w+)\s*:\s*(.+)", part.strip())
         if not match:
             return None
-        parameter_type = match[2].partition(" = ")[0].strip()
+        parameter_type = _declared_type(match[2])
         parameters.append({"name": match[1], "type": parameter_type})
     return parameters
 
@@ -205,7 +218,7 @@ def _member_signatures(raw: str, name: str, link: str, kind: str) -> list[dict]:
         else:
             if not tail.startswith(":"):
                 continue
-            params, returns = [], tail[1:].strip()
+            params, returns = [], _declared_type(tail[1:])
         if kind == "method" or returns:
             signatures.append({"parameters": params, "returns": returns})
     return signatures

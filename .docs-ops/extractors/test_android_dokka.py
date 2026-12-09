@@ -38,6 +38,20 @@ class DokkaMethods(unittest.TestCase):
             "returns": "Boolean",
         }])
 
+    def test_property_initializers_are_separate_from_declared_types(self):
+        for modifier, tail, expected in [
+            ("const val", "Int = 50", "Int"),
+            ("val", "Long=0", "Long"),
+            ("var", "String? = null", "String?"),
+            ("val", 'Map&lt;String, Int&gt; = mapOf("a=b" to 1)', "Map<String, Int>"),
+            ("val", '(Int) -&gt; Int = { it + 1 }', "(Int) -> Int"),
+            ("val", '@Named(value = "x=y") String = "a=b"', '@Named(value = "x=y") String'),
+        ]:
+            with self.subTest(tail=tail):
+                raw = f"{modifier} [value](value.md): {tail}<br>Property documentation"
+                self.assertEqual(dokka._member_signatures(raw, "value", "value.md", "property"),
+                                 [{"parameters": [], "returns": expected}])
+
     def test_callbacks_generic_commas_and_documentation(self):
         sig = "open fun [f](f.md)(map: Map&lt;String, Int&gt;, cb: (String, Int) -&gt; Unit): String?<br>Returns a string.<br/>fun example(): Int"
         self.assertEqual(dokka._member_signatures(sig, "f", "f.md", "method"), [{
