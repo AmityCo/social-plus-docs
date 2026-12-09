@@ -26,6 +26,7 @@ Writes:
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 import sys
@@ -119,8 +120,26 @@ def _is_local_link(link: str) -> bool:
 def _clean_sig(raw: str) -> str:
     """Strip markdown links and excessive whitespace from a GFM signature cell."""
     s = STRIP_LINK_RE.sub(r"\1", raw)
-    s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    s = html.unescape(s)
     return " ".join(s.split())
+
+
+def _unquoted(text: str):
+    """Yield delimiter positions outside Kotlin string and character literals."""
+    quote = None
+    escaped = False
+    for index, char in enumerate(text):
+        if escaped:
+            escaped = False
+        elif quote:
+            if char == quote:
+                quote = None
+            elif char == chr(92):
+                escaped = True
+        elif char in ('"', "'"):
+            quote = char
+        else:
+            yield index, char
 
 
 def _parameters(text: str) -> list[dict] | None:
@@ -131,7 +150,7 @@ def _parameters(text: str) -> list[dict] | None:
     start = 0
     stack = []
     pairs = {"(": ")", "[": "]", "<": ">", "{": "}"}
-    for index, char in enumerate(text):
+    for index, char in _unquoted(text):
         if char in pairs:
             stack.append(pairs[char])
         elif stack and char == stack[-1] and text[max(0, index - 1):index + 1] != "->":
@@ -147,14 +166,17 @@ def _parameters(text: str) -> list[dict] | None:
         match = re.fullmatch(r"\s*(?:vararg\s+)?(\w+)\s*:\s*(.+)", part.strip())
         if not match:
             return None
-        parameters.append({"name": match[1], "type": match[2]})
+        parameter_type = match[2].partition(" = ")[0].strip()
+        parameters.append({"name": match[1], "type": parameter_type})
     return parameters
 
 
 def _member_signatures(raw: str, name: str, link: str, kind: str) -> list[dict]:
     # A summary cell contains annotations, multiple declarations and prose.
     # Accept only declarations that link the declared name to this member page.
-    anchor = re.escape(f"[{name}]({link})")
+    # Dokka strikes the linked display name of a deprecated declaration.
+    anchors = [re.escape(f"[{label}]({link})") for label in (name, f"~~{name}~~")]
+    anchor = "(?:" + "|".join(anchors) + ")"
     modifier = r"(?:(?:abstract|open|override|final|suspend|operator|inline|infix|const|lateinit)\s+)*"
     declaration = r"fun\s+(?:&lt;.+?&gt;\s+)?" if kind == "method" else r"(?:val|var)\s+"
     signatures = []
@@ -169,7 +191,7 @@ def _member_signatures(raw: str, name: str, link: str, kind: str) -> list[dict]:
             if not tail.startswith("("):
                 continue
             depth = 0
-            for index, char in enumerate(tail):
+            for index, char in _unquoted(tail):
                 depth += (char == "(") - (char == ")")
                 if depth == 0:
                     break
@@ -184,7 +206,7 @@ def _member_signatures(raw: str, name: str, link: str, kind: str) -> list[dict]:
             if not tail.startswith(":"):
                 continue
             params, returns = [], tail[1:].strip()
-        if returns or params:
+        if kind == "method" or returns:
             signatures.append({"parameters": params, "returns": returns})
     return signatures
 

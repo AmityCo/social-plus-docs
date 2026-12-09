@@ -23,6 +23,21 @@ class DokkaMethods(unittest.TestCase):
             {"parameters": [{"name": "channelIds", "type": "List<String>"}], "returns": "Flowable<List<AmityChannel>>"},
         ])
 
+    def test_deprecated_and_implicit_return(self):
+        row = ("fun [~~accept~~](accept.md)(userId: String): Completable<br>"
+               "fun [accept](accept.md)()<br>fun [accept](other.md)(): WrongType")
+        self.assertEqual(dokka._member_signatures(row, "accept", "accept.md", "method"), [
+            {"parameters": [{"name": "userId", "type": "String"}], "returns": "Completable"},
+            {"parameters": [], "returns": None},
+        ])
+
+    def test_parameter_default_is_separate_from_type(self):
+        sig = "fun [f](f.md)(label: String = &quot;),(&quot;, option: Int? = null): Boolean"
+        self.assertEqual(dokka._member_signatures(sig, "f", "f.md", "method"), [{
+            "parameters": [{"name": "label", "type": "String"}, {"name": "option", "type": "Int?"}],
+            "returns": "Boolean",
+        }])
+
     def test_callbacks_generic_commas_and_documentation(self):
         sig = "open fun [f](f.md)(map: Map&lt;String, Int&gt;, cb: (String, Int) -&gt; Unit): String?<br>Returns a string.<br/>fun example(): Int"
         self.assertEqual(dokka._member_signatures(sig, "f", "f.md", "method"), [{
