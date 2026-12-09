@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Android Dokka GFM-based surface extractor — v0.2.0-dokka
+Android Dokka GFM-based surface extractor — v0.3.0-dokka-overloads
 
 Reads the `dokkaGfm` output from `amity-sdk/build/dokka/gfm/` and emits
 `.docs-ops/sdk-surface/android-from-dokka.json` matching the same schema as
@@ -42,7 +42,7 @@ SDK_ROOT     = REPO_ROOT / "Amity-Social-Cloud-SDK-Android"
 GFM_ROOT     = SDK_ROOT / "amity-sdk" / "build" / "dokka" / "gfm" / "amity-sdk"
 OUTPUT       = DOCS_OPS / "sdk-surface" / "android-from-dokka.json"
 
-EXTRACTOR_VERSION = "0.2.0-dokka"
+EXTRACTOR_VERSION = "0.3.0-dokka-overloads"
 
 # Only include packages under these prefixes (mirrors Dokka suppress rules
 # from build.gradle: all com.amity.socialcloud.sdk.{chat,common,core,entity,
@@ -99,16 +99,6 @@ DECL_KINDS_RE = re.compile(
 )
 # Strip markdown links from signatures: [Text](url) → Text
 STRIP_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
-# Strip angle-bracket generics for simple type names: List<String> → List
-STRIP_GENERIC_RE = re.compile(r"<[^>]+>")
-# Method signature: fun name(...): ReturnType
-SIG_FUN_RE = re.compile(
-    r"fun\s+(?:\[[^\]]+\])?\s*(?:\w+\.)*\s*\[?(\w+)\]?[^:]*\)\s*:\s*(.+?)(?:\s*$)",
-    re.DOTALL,
-)
-# Property signature: val/var name: Type
-SIG_PROP_RE = re.compile(r"(?:val|var)\s+\[?(\w+)\]?\s*:\s*(.+?)(?:\s*$)", re.DOTALL)
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -133,31 +123,70 @@ def _clean_sig(raw: str) -> str:
     return " ".join(s.split())
 
 
-def _extract_return_type(sig_clean: str) -> str | None:
-    m = SIG_FUN_RE.search(sig_clean)
-    if m:
-        return _clean_sig(m.group(2))
-    return None
+def _parameters(text: str) -> list[dict] | None:
+    """Split at top-level commas, preserving generic and callback parameter types."""
+    if not text.strip():
+        return []
+    parts = []
+    start = 0
+    stack = []
+    pairs = {"(": ")", "[": "]", "<": ">", "{": "}"}
+    for index, char in enumerate(text):
+        if char in pairs:
+            stack.append(pairs[char])
+        elif stack and char == stack[-1] and text[max(0, index - 1):index + 1] != "->":
+            stack.pop()
+        elif char == "," and not stack:
+            parts.append(text[start:index])
+            start = index + 1
+    if stack:
+        return None
+    parts.append(text[start:])
+    parameters = []
+    for part in parts:
+        match = re.fullmatch(r"\s*(?:vararg\s+)?(\w+)\s*:\s*(.+)", part.strip())
+        if not match:
+            return None
+        parameters.append({"name": match[1], "type": match[2]})
+    return parameters
 
 
-def _extract_params(sig_clean: str) -> list[dict]:
-    """Very conservative param extraction from cleaned signature string."""
-    paren_m = re.search(r"\(([^)]*)\)", sig_clean)
-    if not paren_m:
-        return []
-    inner = paren_m.group(1).strip()
-    if not inner:
-        return []
-    params = []
-    for part in inner.split(","):
-        part = part.strip()
-        if ":" in part:
-            pname, ptype = part.split(":", 1)
-            params.append({
-                "name": pname.strip().lstrip("*").strip(),
-                "type": _clean_sig(ptype.strip()),
-            })
-    return params
+def _member_signatures(raw: str, name: str, link: str, kind: str) -> list[dict]:
+    # A summary cell contains annotations, multiple declarations and prose.
+    # Accept only declarations that link the declared name to this member page.
+    anchor = re.escape(f"[{name}]({link})")
+    modifier = r"(?:(?:abstract|open|override|final|suspend|operator|inline|infix|const|lateinit)\s+)*"
+    declaration = r"fun\s+(?:&lt;.+?&gt;\s+)?" if kind == "method" else r"(?:val|var)\s+"
+    signatures = []
+    for line in re.split(r"<br\s*/?>", raw, flags=re.I):
+        match = re.fullmatch(modifier + declaration + anchor + r"(.*)", line.strip())
+        if not match:
+            continue
+        tail = _clean_sig(match[1])
+        if kind == "method":
+            # Match the end of the parameter list by depth. A return type can
+            # itself be a callback with parentheses.
+            if not tail.startswith("("):
+                continue
+            depth = 0
+            for index, char in enumerate(tail):
+                depth += (char == "(") - (char == ")")
+                if depth == 0:
+                    break
+            suffix = tail[index + 1:].strip()
+            if depth or (suffix and not suffix.startswith(":")):
+                continue
+            params = _parameters(tail[1:index])
+            if params is None:
+                continue
+            returns = suffix[1:].strip() or None
+        else:
+            if not tail.startswith(":"):
+                continue
+            params, returns = [], tail[1:].strip()
+        if returns or params:
+            signatures.append({"parameters": params, "returns": returns})
+    return signatures
 
 
 def _parse_type_index(index_path: Path) -> dict | None:
@@ -249,32 +278,12 @@ def _parse_type_index(index_path: Path) -> dict | None:
         # Row format: `| [name](link) | ... summary ... |`
         row_m = re.match(r"^\|\s*\[[^\]]+\]\([^)]+\)\s*\|\s*(.+)\s*\|", stripped)
         sig_raw = row_m.group(1).strip() if row_m else ""
-        sig_clean = _clean_sig(sig_raw)
-
-        # Strip [androidJvm]<br> prefix
-        sig_clean = re.sub(r"^\[androidJvm\]<br>", "", sig_clean).strip()
-
-        member_entry: dict = {
-            "name": member_name,
-            "kind": kind,
-        }
-        if kind == "method" and sig_clean:
-            ret = _extract_return_type(sig_clean)
-            params = _extract_params(sig_clean)
-            if ret or params:
-                member_entry["signature"] = {
-                    "parameters": params,
-                    "returns": ret,
-                }
-        elif kind == "property" and sig_clean:
-            pm = SIG_PROP_RE.search(sig_clean)
-            if pm:
-                member_entry["signature"] = {
-                    "parameters": [],
-                    "returns": _clean_sig(pm.group(2)),
-                }
-
-        members.append(member_entry)
+        entry = {"name": member_name, "kind": kind}
+        signatures = _member_signatures(sig_raw, member_name, link, kind) if kind in ("method", "property") else []
+        if signatures:
+            members.extend({**entry, "signature": sig} for sig in signatures)
+        else:
+            members.append(entry)
 
     return {
         "name": type_name,
