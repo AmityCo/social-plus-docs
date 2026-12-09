@@ -1,36 +1,162 @@
 ---
 title: "Pinned Posts"
-description: "Read community and global pinned posts through the public SDK live collection APIs."
+description: "Pin and unpin community announcements from the TypeScript SDK, check who can pin, handle pin errors, and read community and global pinned posts."
 ---
 
-Use pinned-post queries to display posts that were already pinned outside the client SDK. The SDK surfaces in this page are read-only retrieval APIs.
-
-## Platform Support
-
-| Platform | Community pinned posts | Global pinned posts | Placement values |
-| --- | --- | --- | --- |
-| TypeScript | `PostRepository.getPinnedPosts(...)` | `PostRepository.getGlobalPinnedPosts(...)` | String placement such as `default` or `announcement`; `null` fetches all community placements |
-| iOS | `postRepository.getPinnedPosts(...)` | `postRepository.getGlobalPinnedPosts(...)` | `AmityPinPlacement.default.rawValue` or `AmityPinPlacement.announcement.rawValue` |
-| Android | `postRepository.getPinnedPosts(...)` | `postRepository.getGlobalPinnedPosts(...)` | `AmityPinnedPost.PinPlacement.DEFAULT.value` or `ANNOUNCEMENT.value` |
-| Flutter | `AmitySocialClient.newPostRepository().getPinnedPosts(...)` | `getGlobalPinnedPosts()` | String placement, or `PinPlacement.DEFAULT.value` / `ANNOUNCEMENT.value` |
+Pinned announcements keep the news that matters, such as a venue update or an upcoming event, at the top of a community feed instead of letting it scroll away. With the TypeScript SDK, the members you trust can pin and unpin announcements from inside your app, and every client reads the pinned posts through the same live collections.
 
 <Info>
-  Current client SDKs retrieve pinned posts. Pinning and unpinning are not exposed as public client SDK operations in this surface.
+  Pinning and unpinning from the client is available in the TypeScript SDK. The React Native SDK (`@amityco/ts-sdk-react-native`) uses the same API. The Android, iOS and Flutter SDKs read pinned posts only.
+
+  The SDK always pins in the `announcement` placement. Pins in the `default` placement, and global featured posts, are managed from the social.plus Console or the REST API.
 </Info>
+
+## Platform Surface
+
+| Operation | TypeScript | iOS | Android | Flutter |
+| --- | --- | --- | --- | --- |
+| Pin an announcement | `PostRepository.pinPost(communityId, postId)` | Not supported | Not supported | Not supported |
+| Unpin an announcement | `PostRepository.unpinPost(communityId, postId)` | Not supported | Not supported | Not supported |
+| Read community pinned posts | `PostRepository.getPinnedPosts(...)` | `postRepository.getPinnedPosts(...)` | `postRepository.getPinnedPosts(...)` | `AmitySocialClient.newPostRepository().getPinnedPosts(...)` |
+| Read global pinned posts | `PostRepository.getGlobalPinnedPosts(...)` | `postRepository.getGlobalPinnedPosts(...)` | `postRepository.getGlobalPinnedPosts(...)` | `getGlobalPinnedPosts()` |
+| Placement values | `Amity.PinPlacement` (`'default'`, `'announcement'`, `'global'`), or the string; `null` reads every community placement | `AmityPinPlacement.default.rawValue` or `AmityPinPlacement.announcement.rawValue` | `AmityPinnedPost.PinPlacement.DEFAULT.value` or `ANNOUNCEMENT.value` | String placement, or `PinPlacement.DEFAULT.value` / `ANNOUNCEMENT.value` |
 
 ## Parameters
 
 | Operation | Parameter | Required | Platforms | Description |
 | --- | --- | --- | --- | --- |
+| Pin, unpin | `communityId` | Yes | TypeScript | Community that holds the post. |
+| Pin, unpin | `postId` | Yes | TypeScript | Post to pin, or the pinned post to unpin. Pin and unpin take no placement: they always use `announcement`. |
 | Community pinned posts | `communityId` | Yes | All | Community whose pinned posts should be retrieved. |
-| Community pinned posts | `placement` | No | All | Placement such as default or announcement. |
-| Community pinned posts | `sortBy` | No | TypeScript, iOS | Sort order. Not accepted by the current Android call. Flutter exposes `sortByOptions`, but the request builder does not forward it — do not depend on it. |
+| Community pinned posts | `placement` | No | All | Placement such as `default` or `announcement`. |
+| Community pinned posts | `sortBy` | TypeScript: Yes. Others: No | TypeScript, iOS | Sort order. Not accepted by the current Android call. Flutter exposes `sortByOptions`, but the request builder does not forward it — do not depend on it. |
 | Community pinned posts | `includeMixedStructure` | No | TypeScript, iOS, Android | Include mixed-structure posts. Not exposed on the current Flutter public method. |
 | Global pinned posts | `includeMixedStructure` | No | TypeScript, iOS, Android | Include mixed-structure posts in global pinned results. Not exposed on the current Flutter public method. |
 
+## Who Can Pin
+
+The server authorizes pin and unpin with either of two community permissions:
+
+| Permission | Who usually holds it | What it allows |
+| --- | --- | --- |
+| `EDIT_COMMUNITY_POST` | Community moderators | Pin and unpin announcements, along with other post moderation. |
+| `MANAGE_COMMUNITY_ANNOUNCEMENT_PINNED_POST` | A custom role you create in the Console, such as a staff role | Pin and unpin announcements only, without broader moderation rights. |
+
+Either permission pins any approved post in the community and unpins any announcement, whoever pinned it. The server doesn't check who wrote the post: if only some posts should be pinnable, for example posts by staff, enforce that in your app. The Console's `MANAGE_COMMUNITY_PINNED_POST` permission covers the `default` placement only: a user who holds only that permission gets `400301` from `pinPost` and `unpinPost`, so don't use it to decide whether to show Pin.
+
+Check both permissions before you show Pin and Unpin:
+
+<CodeGroup>
+
+```typescript TypeScript
+import { Client } from '@amityco/ts-sdk';
+
+const client = Client.createClient('your-api-key', 'sg');
+
+const canPinAnnouncement = (communityId: string) =>
+  client.hasPermission('EDIT_COMMUNITY_POST').community(communityId) ||
+  client.hasPermission('MANAGE_COMMUNITY_ANNOUNCEMENT_PINNED_POST').community(communityId);
+
+if (canPinAnnouncement(communityId)) {
+  // Show Pin and Unpin in the post menu.
+}
+```
+
+</CodeGroup>
+
+The check reads the current user's membership and network permissions from the SDK cache, so load the community first (for example with `CommunityRepository.getCommunity`). It also counts a permission granted to the user network-wide. When a role is added to or removed from the user in a community, the SDK updates the cached permissions from the realtime role events, with no new request. After a `400301`, the SDK refreshes the community's permissions, so check again before you show Pin.
+
+## Pin an Announcement
+
+Pin an approved community post as an announcement. Use it for a member's Pin action after the permission check passes. The SDK calls `POST /api/v1/pinned-posts/communities/{communityId}/announcement/{postId}`.
+
+<CodeGroup>
+
+```typescript TypeScript
+import { PostRepository } from '@amityco/ts-sdk';
+
+try {
+  const pinnedPost = await PostRepository.pinPost(communityId, postId);
+
+  showSuccessMessage(pinnedPost.post?.postId);
+} catch (error) {
+  handlePinError(error); // See "Handle Pin Errors".
+}
+```
+
+</CodeGroup>
+
+`pinPost` resolves with the new `Amity.PinnedPost`: `referenceId` (the post ID), `placement` (`announcement`), `pinnedBy`, `pinnedAt`, and the linked `post` and `target`. With the SDK cache turned off, `post`, `target` and `pinnedBy` are `undefined`.
+
+A community holds a limited number of announcements. The limit is set for your network; contact support to change it. The SDK doesn't return the limit, so don't hide Pin based on how many announcements you count. Show Pin and handle `400334` instead.
+
+A pin doesn't expire. It stays until someone unpins it, the post is deleted, or the post goes back to review.
+
+## Unpin an Announcement
+
+Remove a post's announcement pin. The post stays in the community feed, and a `default` pin of the same post stays. The SDK calls `DELETE /api/v1/pinned-posts/communities/{communityId}/announcement/{postId}`.
+
+<CodeGroup>
+
+```typescript TypeScript
+import { PostRepository } from '@amityco/ts-sdk';
+
+try {
+  await PostRepository.unpinPost(communityId, postId); // resolves true
+} catch (error) {
+  handleUnpinError(error); // See "Handle Pin Errors".
+}
+```
+
+</CodeGroup>
+
+## Handle Pin Errors
+
+`pinPost` and `unpinPost` reject with the server's error code. The SDK never retries; it refreshes local state for some codes so your next read is correct.
+
+| Code | Name | When | What the SDK does | What the app should do |
+| --- | --- | --- | --- | --- |
+| `400301` | `ServerError.PERMISSION_DENIED` | The user holds neither permission in this community, for example a role removed since the last check. | Refreshes the community's cached permissions. | Hide Pin and Unpin, and tell the user they can't pin here. |
+| `400334` | `ServerError.PIN_LIMIT_EXCEEDED` | The community already holds the network's announcement limit. Pin only. | Nothing. | Ask the user to unpin an announcement first. |
+| `400335` | `ServerError.POST_NOT_APPROVED` | The post is waiting for review. Pin only. | Nothing. | Tell the user to pin after the post is approved. |
+| `400336` | `ServerError.POST_ALREADY_PINNED` | The post is already an announcement. Pin only. | Reloads open pinned-post collections for the community. | Treat as done; the list now shows the pin. |
+| `400000` | `ServerError.BAD_REQUEST` | Unpin: the post is not an announcement. Pin: the request was refused. | Reloads open pinned-post collections. On unpin, also removes the pin from the local list. | On unpin, treat as done. On pin, show a generic error. |
+| `400400` | `ServerError.ITEM_NOT_FOUND` | The post or community doesn't exist, for example a deleted post. | Reloads open pinned-post collections. On unpin, also removes the pin from the local list. | Remove the post from your UI. |
+| `800110` | `ClientError.INVALID_PARAMETERS` | `communityId` or `postId` is empty. | Sends no request. | Fix the call. |
+
+<CodeGroup>
+
+```typescript TypeScript
+const handlePinError = (error: { code?: number }) => {
+  switch (error.code) {
+    case 400334: // PIN_LIMIT_EXCEEDED
+      showMessage('Unpin an announcement before you pin another one.');
+      break;
+    case 400335: // POST_NOT_APPROVED
+      showMessage('You can pin this post after it is approved.');
+      break;
+    case 400336: // POST_ALREADY_PINNED
+      break; // Already pinned: the pinned list reloads by itself.
+    case 400301: // PERMISSION_DENIED
+      hidePinControls();
+      break;
+    default:
+      showMessage('Something went wrong. Try again.');
+  }
+};
+```
+
+</CodeGroup>
+
+## Keep Pinned Posts Up to Date
+
+After `pinPost` or `unpinPost` succeeds, the SDK updates every open `getPinnedPosts` collection for that community that reads `announcement` or every placement (`placement: null`), with no new request. New announcements appear first when the collection uses `sortBy: 'lastPinned'`.
+
+The server sends no realtime event when a post is pinned or unpinned, so other users' devices see the change the next time they load the collection. Subscribe to `getPinnedPosts` again when your app opens, and when your own push notification tells the app that an announcement changed.
+
 ## Community Pinned Posts
 
-Query community pinned posts for a specific community and optional placement such as an announcement area.
+Query community pinned posts for a specific community and optional placement such as an announcement area. Pinning in this collection is read-only on Android, iOS and Flutter.
 
 <CodeGroup>
 
@@ -158,14 +284,16 @@ await globalPinnedPosts.loadNext();
 
 - Use community pinned posts for a single community feed or announcement area.
 - Use global pinned posts for app-wide featured content.
+- A community can hold several announcements, so render them as a list.
+- A post pinned in both `default` and `announcement` appears once for each placement when you read every placement (`placement: null`).
 - TypeScript, iOS, and Android expose `includeMixedStructure`; the current Flutter public pinned-post methods do not expose that option.
 - Flutter exposes a `sortByOptions` parameter on `getPinnedPosts`, but the current public request builder does not pass it into the request. Do not depend on custom sorting there.
 
 ## Pin / Feature Controls
 
-Pinning, unpinning, featuring, and unfeaturing are performed from the **social.plus Console**, not from the client SDK. The client SDKs surface pinned and featured state as read-only.
+The TypeScript SDK pins and unpins in the `announcement` placement only. Pins in the `default` placement and global featured posts are managed from the **social.plus Console** or the REST API; the client SDKs read them only. The Android, iOS and Flutter SDKs read every placement but don't pin.
 
-- **Event posts** in the UIKit follow the same rule and go a step further — the pinned / featured badge renders but there is no in-app pin control in any role, including hosts and moderators. See [Event Posts](../creation/event-post) and the [Event UIKit doc](/uikit/components/social/event) for how the badge renders.
+- **Event posts** in the UIKit show the pinned / featured badge, but there is no in-app pin control in any role, including hosts and moderators. See [Event Posts](../creation/event-post) and the [Event UIKit doc](/uikit/components/social/event) for how the badge renders.
 - **User-feed posts** can never be pinned regardless of role or Console state.
 - **Global featuring** requires a public community — a post in a private community cannot be featured globally.
 
@@ -180,5 +308,8 @@ Pinning, unpinning, featuring, and unfeaturing are performed from the **social.p
   </Card>
   <Card title="Post Review" icon="shield-check" href="./post-review">
     Approve or decline posts.
+  </Card>
+  <Card title="Roles and Permissions" icon="user-shield" href="/social-plus-sdk/core-concepts/user-management/roles-permissions">
+    Create the role that lets staff pin.
   </Card>
 </CardGroup>
