@@ -1,0 +1,71 @@
+name: Mobile UIKit installation examples
+on:
+  pull_request:
+    paths:
+      - 'uikit/getting-started/installation.mdx'
+      - '.docs-ops/integration-tests/mobile-uikit/**'
+      - '.github/workflows/mobile-uikit-installation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'uikit/getting-started/installation.mdx'
+      - '.docs-ops/integration-tests/mobile-uikit/**'
+      - '.github/workflows/mobile-uikit-installation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build the documented Android application
+        run: |
+          python3 .docs-ops/integration-tests/mobile-uikit/prepare.py android "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          gradle --max-workers=2 :app:assembleDebug
+          for pair in amity-uikit:4.35.1 amity-sdk:7.36.0; do
+            gradle --console=plain :app:dependencyInsight --configuration debugRuntimeClasspath --dependency "${pair%:*}" > insight.txt
+            grep -E "^[^ :]+:$pair$" insight.txt
+          done
+
+  react-native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare the released React Native CLI template
+        run: |
+          cd "$RUNNER_TEMP"
+          npm pack @react-native-community/template@0.82.1 --quiet --pack-destination .
+          tar -xzf react-native-community-template-0.82.1.tgz package/template
+          python3 "$GITHUB_WORKSPACE/.docs-ops/integration-tests/mobile-uikit/prepare.py" react-native package/template
+      - name: Install, type-check and bundle the documented social feed into a release APK
+        run: |
+          cd "$RUNNER_TEMP/package/template"
+          bash -e install-uikit.sh
+          node -e "const assert = require('node:assert/strict'); assert.equal(require('./node_modules/@amityco/react-native-social-uikit/package.json').version, '4.4.1'); assert.equal(require('./node_modules/@amityco/ts-sdk-react-native/package.json').version, '7.35.0')"
+          ./node_modules/.bin/tsc --noEmit -p tsconfig.quickstart.json
+          cd android
+          bash gradlew --max-workers=2 :app:assembleRelease -PreactNativeArchitectures=x86_64
