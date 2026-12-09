@@ -34,9 +34,24 @@ class DokkaMethods(unittest.TestCase):
     def test_parameter_default_is_separate_from_type(self):
         sig = "fun [f](f.md)(label: String = &quot;),(&quot;, option: Int? = null): Boolean"
         self.assertEqual(dokka._member_signatures(sig, "f", "f.md", "method"), [{
-            "parameters": [{"name": "label", "type": "String"}, {"name": "option", "type": "Int?"}],
+            "parameters": [{"name": "label", "type": "String", "hasDefault": True},
+                           {"name": "option", "type": "Int?", "hasDefault": True}],
             "returns": "Boolean",
         }])
+
+    def test_defaults_on_release_accessor_and_mixed_parameters(self):
+        self.assertEqual(dokka._member_signatures(
+            "fun [getLocalCommentCount](count.md)(includePending: Boolean = false): Int",
+            "getLocalCommentCount", "count.md", "method"), [{
+                "parameters": [{"name": "includePending", "type": "Boolean", "hasDefault": True}],
+                "returns": "Int",
+            }])
+        self.assertEqual(dokka._parameters(
+            'key: @Named(value = "x=y") String, cb: (Int) -> Boolean={ it == 1 }, limit: Int=50'), [
+                {"name": "key", "type": '@Named(value = "x=y") String'},
+                {"name": "cb", "type": "(Int) -> Boolean", "hasDefault": True},
+                {"name": "limit", "type": "Int", "hasDefault": True},
+            ])
 
     def test_property_initializers_are_separate_from_declared_types(self):
         for modifier, tail, expected in [
