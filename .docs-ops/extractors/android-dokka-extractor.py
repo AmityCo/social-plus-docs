@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Android Dokka GFM-based surface extractor — v0.3.1-dokka-property-types
+Android Dokka GFM-based surface extractor — v0.3.2-dokka-parameter-defaults
 
 Reads the `dokkaGfm` output from `amity-sdk/build/dokka/gfm/` and emits
 `.docs-ops/sdk-surface/android-from-dokka.json` matching the same schema as
@@ -43,7 +43,7 @@ SDK_ROOT     = REPO_ROOT / "Amity-Social-Cloud-SDK-Android"
 GFM_ROOT     = SDK_ROOT / "amity-sdk" / "build" / "dokka" / "gfm" / "amity-sdk"
 OUTPUT       = DOCS_OPS / "sdk-surface" / "android-from-dokka.json"
 
-EXTRACTOR_VERSION = "0.3.1-dokka-property-types"
+EXTRACTOR_VERSION = "0.3.2-dokka-parameter-defaults"
 
 # Only include packages under these prefixes (mirrors Dokka suppress rules
 # from build.gradle: all com.amity.socialcloud.sdk.{chat,common,core,entity,
@@ -142,8 +142,8 @@ def _unquoted(text: str):
             yield index, char
 
 
-def _declared_type(text: str) -> str:
-    """Keep type annotations and discard a Kotlin initializer or default expression."""
+def _declared_type(text: str) -> tuple[str, bool]:
+    """Return the declared type and whether a top-level assignment follows it."""
     depth = 0
     for index, char in _unquoted(text):
         if char in "([{":
@@ -151,8 +151,8 @@ def _declared_type(text: str) -> str:
         elif char in ")]}":
             depth -= 1
         elif char == "=" and depth == 0:
-            return text[:index].strip()
-    return text.strip()
+            return text[:index].strip(), True
+    return text.strip(), False
 
 
 def _parameters(text: str) -> list[dict] | None:
@@ -179,8 +179,11 @@ def _parameters(text: str) -> list[dict] | None:
         match = re.fullmatch(r"\s*(?:vararg\s+)?(\w+)\s*:\s*(.+)", part.strip())
         if not match:
             return None
-        parameter_type = _declared_type(match[2])
-        parameters.append({"name": match[1], "type": parameter_type})
+        parameter_type, has_default = _declared_type(match[2])
+        parameter = {"name": match[1], "type": parameter_type}
+        if has_default:
+            parameter["hasDefault"] = True
+        parameters.append(parameter)
     return parameters
 
 
@@ -218,7 +221,8 @@ def _member_signatures(raw: str, name: str, link: str, kind: str) -> list[dict]:
         else:
             if not tail.startswith(":"):
                 continue
-            params, returns = [], _declared_type(tail[1:])
+            params = []
+            returns, _ = _declared_type(tail[1:])
         if kind == "method" or returns:
             signatures.append({"parameters": params, "returns": returns})
     return signatures
