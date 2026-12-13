@@ -23681,35 +23681,283 @@ iOS delete methods accept an optional `parentId`. Pass `nil` for top-level posts
 
 ### [Pinned Posts](https://learn.social.plus/social-plus-sdk/social/content-management/posts/moderation/pin-post)
 
-> Read community and global pinned posts through the public SDK live collection APIs.
+> Pin and unpin community announcements from the Android, iOS and TypeScript SDKs, check who can pin, handle pin errors, and read community and global pinned posts.
 
-Use pinned-post queries to display posts that were already pinned outside the client SDK. The SDK surfaces in this page are read-only retrieval APIs.
+Pinned announcements keep the news that matters, such as a venue update or an upcoming event, at the top of a community feed instead of letting it scroll away. With the Android, iOS and TypeScript SDKs, the members you trust can pin and unpin announcements from inside your app, and every client reads the pinned posts through the same live collections.
 
-## Platform Support
+  Pinning and unpinning from the client is available in the Android, iOS and TypeScript SDKs. The React Native SDK (`@amityco/ts-sdk-react-native`) uses the same API as TypeScript. The Flutter SDK reads pinned posts only.
 
-| Platform | Community pinned posts | Global pinned posts | Placement values |
-| --- | --- | --- | --- |
-| TypeScript | `PostRepository.getPinnedPosts(...)` | `PostRepository.getGlobalPinnedPosts(...)` | String placement such as `default` or `announcement`; `null` fetches all community placements |
-| iOS | `postRepository.getPinnedPosts(...)` | `postRepository.getGlobalPinnedPosts(...)` | `AmityPinPlacement.default.rawValue` or `AmityPinPlacement.announcement.rawValue` |
-| Android | `postRepository.getPinnedPosts(...)` | `postRepository.getGlobalPinnedPosts(...)` | `AmityPinnedPost.PinPlacement.DEFAULT.value` or `ANNOUNCEMENT.value` |
-| Flutter | `AmitySocialClient.newPostRepository().getPinnedPosts(...)` | `getGlobalPinnedPosts()` | String placement, or `PinPlacement.DEFAULT.value` / `ANNOUNCEMENT.value` |
+  The SDK always pins in the `announcement` placement. Pins in the `default` placement, and global featured posts, are managed from the social.plus Console or the REST API.
 
-  Current client SDKs retrieve pinned posts. Pinning and unpinning are not exposed as public client SDK operations in this surface.
+## Platform Surface
+
+| Operation | TypeScript | iOS | Android | Flutter |
+| --- | --- | --- | --- | --- |
+| Pin an announcement | `PostRepository.pinPost(communityId, postId)` | `postRepository.pinPost(communityId:postId:)` | `postRepository.pinPost(communityId, postId)` | Not supported |
+| Unpin an announcement | `PostRepository.unpinPost(communityId, postId)` | `postRepository.unpinPost(communityId:postId:)` | `postRepository.unpinPost(communityId, postId)` | Not supported |
+| Permission constant | `'MANAGE_COMMUNITY_ANNOUNCEMENT_PINNED_POST'`, `'EDIT_COMMUNITY_POST'` | `AmityPermission.manageCommunityAnnouncementPinnedPost`, `.editCommunityPost` | `AmityPermission.MANAGE_COMMUNITY_ANNOUNCEMENT_PINNED_POST`, `EDIT_COMMUNITY_POST` | Not supported |
+| Read community pinned posts | `PostRepository.getPinnedPosts(...)` | `postRepository.getPinnedPosts(...)` | `postRepository.getPinnedPosts(...)` | `AmitySocialClient.newPostRepository().getPinnedPosts(...)` |
+| Read global pinned posts | `PostRepository.getGlobalPinnedPosts(...)` | `postRepository.getGlobalPinnedPosts(...)` | `postRepository.getGlobalPinnedPosts(...)` | `getGlobalPinnedPosts()` |
+| Placement values | `Amity.PinPlacement` (`'default'`, `'announcement'`, `'global'`), or the string; `null` reads every community placement | `AmityPinPlacement.default.rawValue` or `AmityPinPlacement.announcement.rawValue` | `AmityPinnedPost.PinPlacement.DEFAULT.value` or `ANNOUNCEMENT.value` | String placement, or `PinPlacement.DEFAULT.value` / `ANNOUNCEMENT.value` |
 
 ## Parameters
 
 | Operation | Parameter | Required | Platforms | Description |
 | --- | --- | --- | --- | --- |
+| Pin, unpin | `communityId` | Yes | TypeScript, iOS, Android | Community that holds the post. |
+| Pin, unpin | `postId` | Yes | TypeScript, iOS, Android | Post to pin, or the pinned post to unpin. Pin and unpin take no placement: they always use `announcement`. |
 | Community pinned posts | `communityId` | Yes | All | Community whose pinned posts should be retrieved. |
-| Community pinned posts | `placement` | No | All | Placement such as default or announcement. |
-| Community pinned posts | `sortBy` | No | TypeScript, iOS | Sort order. Not accepted by the current Android call. Flutter exposes `sortByOptions`, but the request builder does not forward it — do not depend on it. |
+| Community pinned posts | `placement` | No | All | Placement such as `default` or `announcement`. |
+| Community pinned posts | `sortBy` | TypeScript, iOS, Android | TypeScript, iOS, Android | Sort order. Flutter exposes `sortByOptions`, but the request builder does not forward it — do not depend on it. |
 | Community pinned posts | `includeMixedStructure` | No | TypeScript, iOS, Android | Include mixed-structure posts. Not exposed on the current Flutter public method. |
 | Global pinned posts | `includeMixedStructure` | No | TypeScript, iOS, Android | Include mixed-structure posts in global pinned results. Not exposed on the current Flutter public method. |
 
+## Who Can Pin
+
+The server authorizes pin and unpin with either of two community permissions:
+
+| Permission | Who usually holds it | What it allows |
+| --- | --- | --- |
+| `EDIT_COMMUNITY_POST` | Community moderators | Pin and unpin announcements, along with other post moderation. |
+| `MANAGE_COMMUNITY_ANNOUNCEMENT_PINNED_POST` | A custom role you create in the Console, such as a staff role | Pin and unpin announcements only, without broader moderation rights. |
+
+Either permission pins any approved post in the community and unpins any announcement, whoever pinned it. The server doesn't check who wrote the post: if only some posts should be pinnable, for example posts by staff, enforce that in your app. The Console's `MANAGE_COMMUNITY_PINNED_POST` permission covers the `default` placement only: a user who holds only that permission gets `400301` from `pinPost` and `unpinPost`, so don't use it to decide whether to show Pin.
+
+Check both permissions before you show Pin and Unpin:
+
+
+```kotlin Android
+fun checkPinPermission(communityId: String): Flowable<Boolean> =
+    Flowable.combineLatest(
+        AmityCoreClient.hasPermission(AmityPermission.EDIT_COMMUNITY_POST)
+            .atCommunity(communityId)
+            .check(),
+        AmityCoreClient.hasPermission(AmityPermission.MANAGE_COMMUNITY_ANNOUNCEMENT_PINNED_POST)
+            .atCommunity(communityId)
+            .check(),
+    ) { canEdit, canManageAnnouncements -> canEdit || canManageAnnouncements }
+```
+
+```swift iOS
+Task { @MainActor in
+    let canEdit = await client.hasPermission(.editCommunityPost, forCommunity: communityId)
+    let canManageAnnouncements = await client.hasPermission(
+        .manageCommunityAnnouncementPinnedPost,
+        forCommunity: communityId
+    )
+
+    if canEdit || canManageAnnouncements {
+        // Show Pin and Unpin in the post menu.
+    }
+}
+```
+
+```typescript TypeScript
+import { Client } from '@amityco/ts-sdk';
+
+const client = Client.createClient('your-api-key', 'sg');
+
+const canPinAnnouncement = (communityId: string) =>
+  client.hasPermission('EDIT_COMMUNITY_POST').community(communityId) ||
+  client.hasPermission('MANAGE_COMMUNITY_ANNOUNCEMENT_PINNED_POST').community(communityId);
+
+if (canPinAnnouncement(communityId)) {
+  // Show Pin and Unpin in the post menu.
+}
+```
+
+
+The check combines two sources of permissions:
+
+- **Network-wide permissions** come from a role the user holds across the whole network, such as a global role assigned in the Console. The SDK reads them from the current user's record, which it loads at sign-in, so they count before the community is loaded.
+- **Community permissions** come from the user's role in that community, such as moderator. The SDK reads them from the user's community membership.
+
+On TypeScript and iOS the check reads only the SDK cache. Load the community first (for example with `getCommunity`), because a membership that isn't cached adds no community permissions: a moderator then reads as `false`. On Android, `check()` returns a `Flowable` that fetches the community when the membership isn't cached and re-emits when permissions change.
+
+A role change reaches the check in different ways:
+
+- **A role added or removed in a community:** the SDK updates the cached permissions from the realtime role events, with no new request. On iOS and Android, the device receives these events only while your app is subscribed to the community's realtime topic: `AmityCommunityTopic(community:andEvent: .community)` on iOS, `AmityTopic.COMMUNITY(community, AmityCommunityEvents.COMMUNITY)` on Android. If your app doesn't subscribe, call `getCommunity` again, for example when the community screen opens, before you check whether to show Pin.
+- **A network-wide role changed in the Console:** the server applies it at once, and the SDK picks it up at the next sign-in. On TypeScript, the SDK also picks it up whenever it loads the community from the server. A community loaded less than a minute ago comes from the cache, so the change can take up to a minute to show.
+
+After a `400301`, the SDK refreshes the community's permissions, so check again before you show Pin.
+
+## Pin an Announcement
+
+Pin an approved community post as an announcement. Use it for a member's Pin action after the permission check passes. The SDK calls `POST /api/v1/pinned-posts/communities/{communityId}/announcement/{postId}`.
+
+
+```kotlin Android
+val disposable = postRepository
+    .pinPost(communityId = communityId, postId = postId)
+    .subscribe(
+        { pinnedPost -> showSuccessMessage(pinnedPost) },
+        { error -> handlePinError(error) }, // See "Handle Pin Errors".
+    )
+```
+
+```swift iOS
+do {
+    let pinnedPost = try await postRepository.pinPost(communityId: communityId, postId: postId)
+    showSuccessMessage(pinnedPost)
+} catch {
+    handlePinError(error) // See "Handle Pin Errors".
+}
+```
+
+```typescript TypeScript
+import { PostRepository } from '@amityco/ts-sdk';
+
+try {
+  const pinnedPost = await PostRepository.pinPost(communityId, postId);
+
+  showSuccessMessage(pinnedPost.post?.postId);
+} catch (error) {
+  handlePinError(error); // See "Handle Pin Errors".
+}
+```
+
+
+`pinPost` returns the new pinned post (`AmityPinnedPost` on Android and iOS, `Amity.PinnedPost` on TypeScript). On Android it is a `Single`; on iOS an `async throws` call. On TypeScript it resolves with `referenceId` (the post ID), `placement` (`announcement`), `pinnedBy`, `pinnedAt`, and the linked `post` and `target`. With the SDK cache turned off, `post`, `target` and `pinnedBy` are `undefined`.
+
+A community holds a limited number of announcements. The limit is set for your network; contact support to change it. The SDK doesn't return the limit, so don't hide Pin based on how many announcements you count. Show Pin and handle `400334` instead.
+
+A pin doesn't expire. It stays until someone unpins it, the post is deleted, or the post goes back to review.
+
+## Unpin an Announcement
+
+Remove a post's announcement pin. The post stays in the community feed, and a `default` pin of the same post stays. The SDK calls `DELETE /api/v1/pinned-posts/communities/{communityId}/announcement/{postId}`. It returns a `Completable` on Android, nothing on iOS, and `true` on TypeScript.
+
+
+```kotlin Android
+val disposable = postRepository
+    .unpinPost(communityId = communityId, postId = postId)
+    .subscribe(
+        { showSuccessMessage() },
+        { error -> handleUnpinError(error) }, // See "Handle Pin Errors".
+    )
+```
+
+```swift iOS
+do {
+    try await postRepository.unpinPost(communityId: communityId, postId: postId)
+} catch {
+    handleUnpinError(error) // See "Handle Pin Errors".
+}
+```
+
+```typescript TypeScript
+import { PostRepository } from '@amityco/ts-sdk';
+
+try {
+  await PostRepository.unpinPost(communityId, postId); // resolves true
+} catch (error) {
+  handleUnpinError(error); // See "Handle Pin Errors".
+}
+```
+
+
+## Handle Pin Errors
+
+`pinPost` and `unpinPost` fail with the server's error code. The SDK never retries; it refreshes local state for some codes so your next read is correct.
+
+| Code | Android (`AmityError`) / iOS (`AmityErrorCode`) / TypeScript | When | What the SDK does | What the app should do |
+| --- | --- | --- | --- | --- |
+| `400301` | `PERMISSION_DENIED` / `.permissionDenied` / `ServerError.PERMISSION_DENIED` | The user holds neither permission in this community, for example a role removed since the last check. | Refreshes the community's cached permissions. | Hide Pin and Unpin, and tell the user they can't pin here. |
+| `400334` | `PIN_LIMIT_EXCEEDED` / `.pinLimitExceeded` / `ServerError.PIN_LIMIT_EXCEEDED` | The community already holds the network's announcement limit. Pin only. | Nothing. | Ask the user to unpin an announcement first. |
+| `400335` | `POST_NOT_APPROVED` / `.postNotApproved` / `ServerError.POST_NOT_APPROVED` | The post is waiting for review. Pin only. | Nothing. | Tell the user to pin after the post is approved. |
+| `400336` | `POST_ALREADY_PINNED` / `.postAlreadyPinned` / `ServerError.POST_ALREADY_PINNED` | The post is already an announcement. Pin only. | Reloads open pinned-post collections for the community. | Treat as done; the list now shows the pin. |
+| `400000` | `BAD_REQUEST_ERROR` / `.badRequest` / `ServerError.BAD_REQUEST` | Unpin: the post is not an announcement. Pin: the post is deleted, is a child post, or is in another community. | Reloads open pinned-post collections. On unpin, also removes the pin from the local list. | On unpin, treat as done. On pin, show a generic error. |
+| `400400` | `ITEM_NOT_FOUND` / `.itemNotFound` / `ServerError.ITEM_NOT_FOUND` | The post or community doesn't exist. | Reloads open pinned-post collections. On unpin, also removes the pin from the local list. | Remove the post from your UI. |
+| `800110` | `INVALID_PARAMETER` / `.invalidParameter` / `ClientError.INVALID_PARAMETERS` | `communityId` or `postId` is empty. | Sends no request. | Fix the call. |
+
+
+```kotlin Android
+fun handlePinError(error: Throwable) {
+    when (AmityError.from(error)) {
+        AmityError.PIN_LIMIT_EXCEEDED ->
+            showMessage("Unpin an announcement before you pin another one.")
+        AmityError.POST_NOT_APPROVED ->
+            showMessage("You can pin this post after it is approved.")
+        AmityError.POST_ALREADY_PINNED -> Unit // Already pinned: the pinned list reloads by itself.
+        AmityError.PERMISSION_DENIED -> hidePinControls()
+        else -> showMessage("Something went wrong. Try again.")
+    }
+}
+```
+
+```swift iOS
+func handlePinError(_ error: Error) {
+    if error.isAmityErrorCode(.pinLimitExceeded) {
+        showMessage("Unpin an announcement before you pin another one.")
+    } else if error.isAmityErrorCode(.postNotApproved) {
+        showMessage("You can pin this post after it is approved.")
+    } else if error.isAmityErrorCode(.postAlreadyPinned) {
+        // Already pinned: the pinned list reloads by itself.
+    } else if error.isAmityErrorCode(.permissionDenied) {
+        hidePinControls()
+    } else {
+        showMessage("Something went wrong. Try again.")
+    }
+}
+```
+
+```typescript TypeScript
+const handlePinError = (error: { code?: number }) => {
+  switch (error.code) {
+    case 400334: // PIN_LIMIT_EXCEEDED
+      showMessage('Unpin an announcement before you pin another one.');
+      break;
+    case 400335: // POST_NOT_APPROVED
+      showMessage('You can pin this post after it is approved.');
+      break;
+    case 400336: // POST_ALREADY_PINNED
+      break; // Already pinned: the pinned list reloads by itself.
+    case 400301: // PERMISSION_DENIED
+      hidePinControls();
+      break;
+    default:
+      showMessage('Something went wrong. Try again.');
+  }
+};
+```
+
+
+## Keep Pinned Posts Up to Date
+
+After `pinPost` or `unpinPost` succeeds, the SDK updates every open `getPinnedPosts` collection for that community that reads `announcement` or every placement (`placement: null`), with no new request. On TypeScript and iOS, new announcements appear first when the collection sorts by last pinned.
+
+The server sends no realtime event when a post is pinned or unpinned, so other users' devices see the change the next time they load the collection. Subscribe to `getPinnedPosts` again when your app opens, and when your own push notification tells the app that an announcement changed.
+
 ## Community Pinned Posts
 
-Query community pinned posts for a specific community and optional placement such as an announcement area.
+Query community pinned posts for a specific community and optional placement such as an announcement area. Flutter reads this collection but can't pin.
 
+
+```kotlin Android
+postRepository.getPinnedPosts(
+    communityId = communityId,
+    placement = AmityPinnedPost.PinPlacement.ANNOUNCEMENT.value,
+    includeMixedStructure = true,
+    sortByOptions = AmityPinSortByOptions.lastPinned
+)
+    .subscribe(
+        { pagingData -> showSuccessMessage(pagingData) },
+        { error -> handleGeneralError(error) }
+    )
+```
+
+```swift iOS
+token = postRepository
+    .getPinnedPosts(
+        communityId: communityId,
+        placement: AmityPinPlacement.announcement.rawValue,
+        sortBy: .lastPinned,
+        includeMixedStructure: true
+    )
+    .observe { collection, error in
+        showSuccessMessage(collection.snapshots.count)
+    }
+```
 
 ```typescript TypeScript
 import { PostRepository } from "@amityco/ts-sdk";
@@ -23737,31 +23985,6 @@ const unsubscribe = PostRepository.getPinnedPosts(
 );
 ```
 
-```swift iOS
-token = postRepository
-    .getPinnedPosts(
-        communityId: communityId,
-        placement: AmityPinPlacement.announcement.rawValue,
-        sortBy: .lastPinned,
-        includeMixedStructure: true
-    )
-    .observe { collection, error in
-        showSuccessMessage(collection.snapshots.count)
-    }
-```
-
-```kotlin Android
-postRepository.getPinnedPosts(
-    communityId = communityId,
-    placement = AmityPinnedPost.PinPlacement.ANNOUNCEMENT.value,
-    includeMixedStructure = true
-)
-    .subscribe(
-        { pagingData -> showSuccessMessage(pagingData) },
-        { error -> handleGeneralError(error) }
-    )
-```
-
 ```dart Flutter
 final pinnedPosts = AmitySocialClient.newPostRepository().getPinnedPosts(
   communityId: communityId,
@@ -23780,6 +24003,22 @@ await pinnedPosts.loadNext();
 
 Query global pinned posts when the product needs an app-wide featured-content surface.
 
+
+```kotlin Android
+postRepository.getGlobalPinnedPosts(includeMixedStructure = true)
+    .subscribe(
+        { pinnedPosts -> showSuccessMessage(pinnedPosts.size) },
+        { error -> handleGeneralError(error) }
+    )
+```
+
+```swift iOS
+token = postRepository
+    .getGlobalPinnedPosts(includeMixedStructure: true)
+    .observe { collection, error in
+        showSuccessMessage(collection.snapshots.count)
+    }
+```
 
 ```typescript TypeScript
 import { PostRepository } from "@amityco/ts-sdk";
@@ -23800,22 +24039,6 @@ const unsubscribe = PostRepository.getGlobalPinnedPosts(
 );
 ```
 
-```swift iOS
-token = postRepository
-    .getGlobalPinnedPosts(includeMixedStructure: true)
-    .observe { collection, error in
-        showSuccessMessage(collection.snapshots.count)
-    }
-```
-
-```kotlin Android
-postRepository.getGlobalPinnedPosts(includeMixedStructure = true)
-    .subscribe(
-        { pinnedPosts -> showSuccessMessage(pinnedPosts.size) },
-        { error -> handleGeneralError(error) }
-    )
-```
-
 ```dart Flutter
 final globalPinnedPosts =
     AmitySocialClient.newPostRepository().getGlobalPinnedPosts();
@@ -23832,14 +24055,21 @@ await globalPinnedPosts.loadNext();
 
 - Use community pinned posts for a single community feed or announcement area.
 - Use global pinned posts for app-wide featured content.
+- A community can hold several announcements, so render them as a list.
+- A post pinned in both `default` and `announcement` appears once for each placement when you read every placement (`placement: null`).
 - TypeScript, iOS, and Android expose `includeMixedStructure`; the current Flutter public pinned-post methods do not expose that option.
 - Flutter exposes a `sortByOptions` parameter on `getPinnedPosts`, but the current public request builder does not pass it into the request. Do not depend on custom sorting there.
 
+## Platform notes
+
+- **Availability:** pin and unpin require Android SDK 7.37.0 or later, iOS SDK 8.15.0 or later, and TypeScript SDK 7.36.0 or later.
+- On iOS, `pinPost` and `unpinPost` are `@MainActor async throws`, and the permission check is `async`.
+
 ## Pin / Feature Controls
 
-Pinning, unpinning, featuring, and unfeaturing are performed from the **social.plus Console**, not from the client SDK. The client SDKs surface pinned and featured state as read-only.
+The Android, iOS and TypeScript SDKs pin and unpin in the `announcement` placement only. Pins in the `default` placement and global featured posts are managed from the **social.plus Console** or the REST API; the client SDKs read them only. The Flutter SDK reads every placement but doesn't pin.
 
-- **Event posts** in the UIKit follow the same rule and go a step further — the pinned / featured badge renders but there is no in-app pin control in any role, including hosts and moderators. See [Event Posts](../creation/event-post) and the [Event UIKit doc](/uikit/components/social/event) for how the badge renders.
+- **Event posts** in the UIKit show the pinned / featured badge, but there is no in-app pin control in any role, including hosts and moderators. See [Event Posts](../creation/event-post) and the [Event UIKit doc](/uikit/components/social/event) for how the badge renders.
 - **User-feed posts** can never be pinned regardless of role or Console state.
 - **Global featuring** requires a public community — a post in a private community cannot be featured globally.
 
@@ -23848,6 +24078,7 @@ Pinning, unpinning, featuring, and unfeaturing are performed from the **social.p
     Query regular feed posts.
     Render the pinned post object.
     Approve or decline posts.
+    Create the role that lets staff pin.
 
 ---
 
@@ -79985,7 +80216,7 @@ Run the command for your coding tool, then reopen it in the app's folder.
 | GitHub Copilot | `vise install-skill --target copilot .` |
 | VS Code | `vise install-skill --target vscode .` |
 
-For another agent, use `vise print-skill` to get the instructions. Vise keeps your source local. Your coding agent follows its own data policy. You can [try a plan](/ai/vise/evaluate) before connecting a social.plus account.
+For another agent, use `vise print-skill` to get the instructions. Vise scans your project locally. Planning can request public docs and npm version metadata. Review your coding agent’s data policy and the network behavior of project commands separately. You can [try a plan](/ai/vise/evaluate) before connecting a social.plus account.
 
 ## Build and launch
 
@@ -80015,13 +80246,13 @@ For the difference between project checks, runtime evidence, and release approva
 
 ---
 
-### [Try Vise in 15 minutes](https://learn.social.plus/ai/vise/evaluate)
+### [Try Vise on your app](https://learn.social.plus/ai/vise/evaluate)
 
 > Let your agent plan a real social.plus integration without credentials or code changes.
 
 Open a clean branch or disposable copy of a real app. The walkthrough ends with a recommendation and a list of decisions. You can do it before connecting a social.plus account.
 
-  Vise requires Node.js 20 or newer. It runs locally; your coding agent follows its own data policy.
+  Vise requires Node.js 20 or newer. The CLI runs locally. Planning can fetch public docs and npm version metadata. Your coding agent follows its own data policy.
 
     For Claude Code, run the commands below in your app's folder. For another tool, use its [skill installation command](/ai/vise/overview#get-started).
 ```sh
@@ -80093,7 +80324,17 @@ At this point you have evaluated how your agent plans. Checking the implementati
 
 ## How Vise performed in our benchmark
 
-In our benchmark, a Claude Sonnet level model averaged **77.1/100 with Vise** and **59.5/100 with a structured checklist** on the product outcome score, about **30% higher**. The score measured what users could see and do in the running app. We compared one pair of builds on each of five platforms. All ten builds launched. [Benchmark results and scoring method](https://app.unpkg.com/@amityco/social-plus-vise@1.20.0/files/README.md#:~:text=We%20put%20Vise%20through)
+In five selected July 2026 comparisons, Claude Sonnet 5 averaged **77.14/100 with Vise** and **59.50/100 with a structured checklist**. The product outcome score combines runtime observations with build, source, workplan and handoff evidence. It does not measure member engagement.
+
+| Platform | With Vise | Checklist | Elapsed minutes (Vise / checklist) |
+| --- | ---: | ---: | ---: |
+| Web | 81.3 | 65.0 | 83 / 31.1 |
+| iOS | 68.4 | 51.2 | — / — |
+| Android | 73.4 | 50.0 | 100 / — |
+| Flutter | 68.8 | 50.0 | 73 / 36 |
+| React Native | 93.8 | 81.3 | 44 / 28 |
+
+Averaging the five rows gives a difference of 17.64 points, about 30% relative to the checklist mean. Web and Android compared builds from separate runs. Three Android attempts were excluded. The selected Android and iOS Vise runs timed out after three of four stages. A dash means elapsed time was unavailable. All three comparisons with both times took longer with Vise. Use your own app to evaluate the current version.
 
 ## Continue
 
@@ -80207,16 +80448,16 @@ Expect questions before any code changes. Typical ones for an app-owned surface:
 
 - **Region** — which social.plus region your app runs in.
 - **Where it lives** — the screen or route that hosts the new surface.
-- **Where data comes from** — the feed or community target: from a route, app state, user selection, SDK discovery, or a create flow. Vise won't let the agent hard-code an invented ID.
+- **Where data comes from** — the feed or community target: from a route, app state, user selection, SDK discovery, or a create flow. Vise flags recognized hard-coded ID patterns. Check that the route uses the intended target during a real session.
 - **Scope** — which post types, composer options, comments, reactions, and moderation behavior are in or out.
 
   Don't paste API keys or server-issued tokens into the chat. Point the agent at your app's ignored environment/configuration pattern instead.
 
 ## What "done" looks like
 
-Before the agent calls this finished, Vise holds it to:
+Ask your agent to show the following evidence before handoff.
 
-- SDK calls and field names covered by the reviewed snapshot for your platform.
+- The reviewed SDK version, the calls and fields it covers, and any knowledge gaps. A known method name does not establish the fields available on its result. Confirm uncovered details with the installed SDK and your compiler.
 - The applicable rules for subscriptions, cleanup, pagination, and session handling.
 - The loading, empty, and error states required by the agreed scope.
 - A record of the screen, target, and capabilities you agreed to build.
@@ -80232,21 +80473,23 @@ Then open the feed as a member, scroll to older posts, open one, and return. Com
 
 ### [Keep integrations verified in CI](https://learn.social.plus/ai/vise/ci-verification)
 
-> Make the same Vise contract and evidence that guided implementation protect current and previously completed social.plus features in CI.
+> Check the current integration and earlier work in CI, interpret exit codes, and decide which project tests to require.
 
 After the first integration is green, keep it verifiable after the coding-agent conversation ends. Commit the `sp-vise/` folder with the application, then run Vise as a read-only CI gate.
 
 ## What the CI gate protects
 
-The gate checks more than the feature currently being edited:
+Review the gate output for the current feature and earlier work.
 
-- the active integration still matches its recorded scope
-- deterministic SDK and platform requirements still pass
-- evidence required by the recorded scope and policy is available for review
-- accepted organization policy remains current, authentic, and inside its lifecycle and trust boundaries
-- previously recorded Vise engagements still pass their applicable checks against the current code
+- Source signals matching the active contract
+- Applicable SDK and platform requirements
+- Evidence required by the recorded scope and policy
+- The status, expiration and trust settings of any accepted organization policy
+- Findings against today’s code for the latest recorded engagement of each earlier outcome
 
 For example, a change to replies can pass its own checks and still break a rule recorded for the feed. Run the project's build and tests and replay the affected member journey to check its behavior.
+
+  In Vise 1.23.0, `--ci` and `--all-engagements` can pass after an earlier feature loses an explicitly selected capability. Also run `vise status .`, read `previousEngagements` and check each outcome that differs from the active one. For example, run `vise check . --engagement add-feed` for a recorded feed. Require these checks alongside the aggregate job.
 
 ## Add the gate
 
@@ -80255,6 +80498,10 @@ Install the same Vise version your team uses for local work, then run:
 ```sh
 vise check . --ci
 ```
+
+Configure your repository to require the job before merging. Vise returns an exit code. Your repository controls whether a failing job blocks a merge.
+
+The command reads the contract without compiling the app or running its tests. Keep required build, typecheck, lint and test jobs. To inspect detected commands, use `vise run-sensors . --dry-run`. Run `vise run-sensors .` only on trusted code. Check that the expected commands ran, since an empty list can exit successfully.
 
 Keep the command read-only in CI. Changes to contracts, attestations, baselines, runtime waivers, or policy selections should be deliberate reviewable changes made before the pipeline runs.
 
@@ -80269,7 +80516,10 @@ vise check . --ci
 
 ## Read the outcome
 
-- **Green** means the active and previously recorded engagements passed the applicable checks. Use project test results and device or browser evidence to review the member journey.
+Read `ci.passed` and `ci.exitCode` for the combined decision. Check `status` and `engagements` for the reasons. See the [exit codes](/ai/vise/cli-reference#check-exit-codes).
+
+- **Green** means the requested checks found no blocking issue. Review project tests and device or browser evidence for the member journey.
+- **Insufficient evidence** means at least 80% of deterministic passes lacked runtime evidence. Add `--strict-evidence` to make this condition return exit `13` on an otherwise passing check.
 - **Active failure:** the current integration, required evidence, or project validation needs attention.
 - **Earlier-feature drift:** the active work passes, but a previously completed surface no longer does.
 - **Release review required:** when Passport comparison is enabled, the compliance checks pass but a person still needs to review the candidate's release evidence.
@@ -80277,7 +80527,7 @@ vise check . --ci
 
 Link the CI output to the changed application code and committed `sp-vise/` evidence so reviewers can reproduce the result locally.
 
-  MCP `check_compliance` returns the same compliance result and exit code with an additive `customerOperations` summary for build, Day-2, and release routing. The summary does not run sensors, write files, or turn advisory findings into a gate.
+  MCP `check_compliance` checks the active contract like `vise check .` and adds a read-only `customerOperations` summary. Use the CLI for `--ci` and recorded engagements.
 
   Teams using Integration Passports can add the same release comparison used during human review:
 
@@ -80327,7 +80577,9 @@ If your team has an approved Vise handoff, provide it so the candidate can be co
 
 An optional **Integration Passport** packages the candidate's intent and evidence into verifiable claims so another reviewer can detect changed or stale material.
 
-A verified runtime receipt proves that its retained evidence still matches the recorded build and surface; it does not prove visual quality, every SDK behavior, or release approval. Organization Policy Operations likewise identifies accepted, changed, expired, superseded, or revoked policy and routes the exact owner without accepting an update automatically.
+A full runtime receipt checks the recorded surface, source and listed build artifacts against retained evidence. Use `vise smoke verify` to check the receipt. Basic smoke markers alone can return `absent` because no full receipt was recorded. Confirm who captured the run and which files and interactions it covered. Review visual quality and release approval separately.
+
+Organization Policy Operations identifies accepted, changed, expired, superseded, or revoked policy and routes the exact owner without accepting an update automatically.
 
 ## Read the decision
 
@@ -80454,7 +80706,7 @@ vise check . --ci
 vise run-sensors . --dry-run
 ```
 
-  See the [command reference](/ai/vise/cli-reference) for baseline, evidence, and per-feature options.
+  On Vise 1.23.0, also [check each earlier outcome](/ai/vise/ci-verification#what-the-ci-gate-protects) to catch missing selected capabilities. See the [command reference](/ai/vise/cli-reference) for baseline and evidence options.
 
 ## Related
 
@@ -80487,7 +80739,7 @@ When you return to an integration, `vise status . --format human` reads its curr
 1. **Choose the journey.** The agent uses the app, social.plus docs, and reviewed SDK facts to compare options against your goal.
 2. **Agree on the design and scope.** Review the layout, entry screen, data source, and what a member must be able to do. Design and engagement recommendations are advisory. Once you approve the scope, the agent can record it as the integration contract.
 3. **Implement and check.** The agent edits your source. Vise can flag SDK usage, lifecycle, or completeness failures against that contract.
-4. **Run the project's checks.** Vise calls the build, lint, typecheck, test, and smoke commands it detects. Ask which ran and which were unavailable.
+4. **Run the project's checks.** Use `vise run-sensors` to run detected project commands separately from `vise check`. Ask which ran and which were unavailable.
 5. **Try the journey.** On a device or in a browser, replay the agreed steps against your tenant. Record what happened and any steps you could not test. Your team makes the release decision.
 
 ## Read the result
@@ -80503,7 +80755,8 @@ Ask your agent to separate the outcome into what passed, what it will fix, and w
 | `needs-attestation` | Review evidence for correct architecture the automatic check cannot see |
 | `contract-drift` | Confirm the changed intent or restore the implementation |
 | `runtime-proof-waived` | Accept the explicit waiver or request a real launch |
-| `engagement-drift` | Reopen the earlier feature or explicitly accept the change |
+| `engagement-drift` | Recheck the earlier outcome and review the [CI guidance for 1.23.0](/ai/vise/ci-verification). |
+| `evidence-unproven` | With `--strict-evidence`, at least 80% of deterministic passes lacked runtime evidence. Review `evidence_basis` and exercise the relevant journey. |
 
 `no-platform` means Vise did not find a supported app surface. Confirm that the agent is working in the correct package before concluding that there is nothing to validate.
 
@@ -80513,7 +80766,7 @@ The contract, check results, attestations, and runtime receipts live in `sp-vise
 
 Evidence can prove an automatic check passed, explain architecture a static rule cannot follow, or show that a specific surface mounted and loaded data at its recorded route and target.
 
-For user-visible work, review the actual launch. If the team records a waiver, the handoff should identify the untested journey and who will decide whether to ship.
+A source check can find a moderation call without showing whether a member can reach it. Open the relevant post, try the action and check the result with a test account. If the team records a waiver, the handoff should identify the untested journey and who will decide whether to ship.
 
 | Claim | What Vise can establish | What remains separate |
 | --- | --- | --- |
@@ -80537,7 +80790,7 @@ For user-visible work, review the actual launch. If the team records a waiver, t
 
 > Expose Vise's local tools to Claude Code, Cursor, Codex, and VS Code over MCP.
 
-Use the local Vise MCP server when you want your coding agent to call Vise tools directly. The agent can inspect your app, look up SDK facts, investigate a symptom, and validate the implementation it writes. The server uses the same checks as the CLI.
+Use the local Vise MCP server when you want your coding agent to call Vise tools directly. The agent can inspect your app, look up SDK facts, investigate a symptom, and validate the implementation it writes. The CLI also offers CI and recorded engagement checks.
 
 ```sh
 vise mcp
@@ -80608,7 +80861,7 @@ Restart or reload the host after editing its configuration, then confirm `social
 
 ## What it exposes
 
-The Vise MCP tools mirror the [CLI commands](/ai/vise/cli-reference), named in snake_case. The ones you'll use most:
+These MCP tools correspond to a subset of [CLI commands](/ai/vise/cli-reference).
 
 | Tool | Mirrors | Purpose |
 | --- | --- | --- |
@@ -80631,7 +80884,7 @@ The Vise MCP tools mirror the [CLI commands](/ai/vise/cli-reference), named in s
 | `attest_rule` / `explain_rule` | `vise attest` / `vise explain` | Record evidence and read rule guidance |
 | `record_learning` / `show_learning` | `vise learning record` / `vise learning show` | Record and read local-only, advisory learning and Outcome Evidence |
 
-`check_compliance` keeps its established compliance fields and exit code; `customerOperations` is additive and read-only. It does not run sensors, write files, gate on advisory findings, or infer human approval.
+`check_compliance` accepts `repoPath` and returns the active contract result with a read-only `customerOperations` summary. Use the CLI for `--ci`, `--strict-evidence` and recorded engagement checks. It does not run sensors, write files, gate on advisory findings, or infer human approval.
 
 Signing trust envelopes, accepting an organization policy source, and installing Managed Placements are intentionally CLI-only. An MCP host can verify an envelope or assess policy, but Vise does not expose private-key signing or controlled policy acceptance through MCP.
 
@@ -80702,16 +80955,38 @@ See [Review and release an integration](/ai/vise/release-assurance) for the reco
 | Command | Purpose |
 | --- | --- |
 | `vise check [path]` | Validate the code against the recorded contract |
-| `vise check [path] --ci` | Read-only release gate for the active contract and every recorded engagement; exits `11` when active work is green but completed work drifted |
+| `vise check [path] --ci` | Read-only check of the active contract, recorded work and applicable policy. See the 1.23.0 limitation below. |
 | `vise check [path] --ci --from-passport <before> --to-passport <after>` | Add Governed Release Review to an otherwise unchanged compliance gate. Existing compliance codes take precedence; otherwise-green compliance exits `12` when release evidence is `review-required` or `blocked`. Add `--trust-policy` when both inputs are signed envelopes |
+| `vise check [path] --strict-evidence` | Return `13` when at least 80% of deterministic passes lack runtime evidence on an otherwise passing check. Also works with `--ci`, `--all-engagements` and `--engagement`. |
 | `vise check [path] --new-only` | Gate only on *rule findings* introduced since the baseline — the outcome's completeness checklist and selected capabilities always gate (they are the engagement's deliverables) |
 | `vise check [path] --allow-proof-waiver` | Accept an honest `runtime-proof-waived` result as passing |
 | `vise check [path] --engagement <outcome>` | Re-verify one previously completed engagement against the current rules and code (exit `11` on drift, `0` when it still holds) |
-| `vise check [path] --all-engagements` | The normal check plus re-verification of every recorded engagement; exit `11` means your current work is green but a previously finished surface drifted |
+| `vise check [path] --all-engagements` | Check the active contract and recorded work. See the 1.23.0 limitation below. |
 | `vise validate [path]` | Run the deterministic validators only (no attestation comparison) |
 | `vise explain <ruleId>` | Print a rule's rationale, evidence requirements, and remediation |
 
 See [Read the result](/ai/vise/how-it-works#read-the-result) for what each state means.
+
+## Check exit codes
+
+  Vise 1.23.0 can miss a selected capability that disappeared from an earlier engagement in aggregate mode. Follow the [per-outcome check instructions](/ai/vise/ci-verification#what-the-ci-gate-protects) in addition to `--ci` or `--all-engagements`.
+
+In CI, use `ci.exitCode` for the final decision. An active compliance failure takes precedence over recorded drift. Recorded drift takes precedence over insufficient strict evidence.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | The requested gate passed. Review any exclusions, waivers and advisory findings. |
+| `1` | A rule needs an attestation or an existing one is stale. |
+| `2` | A deterministic check failed or the source scan was incomplete. |
+| `3` | A prerequisite or SDK support review blocks the check. |
+| `4` | The contract has drifted. Review the rules and refresh the contract. |
+| `5` | A required capability is missing. |
+| `6` | An explicitly selected capability failed its checks or is unknown. |
+| `8` | Vise could not identify a supported platform. |
+| `9` | Runtime proof was waived without `--allow-proof-waiver`. |
+| `11` | A recorded engagement failed its check. Inspect the affected outcome. |
+| `12` | Policy needs review, or release review requires attention or is blocked. |
+| `13` | Strict evidence is insufficient (`evidence-unproven`), or repository policy is blocked (`policyOperations.decision` is `blocked`). |
 
 ## Evidence
 
@@ -80737,6 +81012,8 @@ See [Read the result](/ai/vise/how-it-works#read-the-result) for what each state
 | Command | Purpose |
 | --- | --- |
 | `vise run-sensors [path] [--dry-run] [--include "<sensor name>"]` | Run detected project build, lint, typecheck, test, and SDK-smoke commands. An explicit `--include` must match a detected sensor or the command fails; captured output is bounded, and timed-out sensors terminate their descendant processes |
+
+`vise check` does not run project commands. Inspect `vise run-sensors . --dry-run` before running commands on trusted code. Require your expected jobs separately if Vise detects no sensors.
 
 ## Docs and SDK facts
 
@@ -80781,7 +81058,7 @@ These commands do not upload customer data, assign a calibrated score, change re
 | `vise install-skill --target <host>` | Install the bundled guidance for your coding tool. Use `claude-project .` for a project-scoped Claude Code installation or `claude` for a personal one. |
 | `vise print-skill` | Print the skill markdown to stdout |
 | `vise mcp` | Start the local [MCP server](/ai/vise/mcp-server) |
-| `vise doctor` | Report the CLI version, docs source, and whether installed skill copies need refreshing. Re-run the original skill install command after a CLI upgrade. |
+| `vise doctor` | Report the CLI version and whether installed skill copies need refreshing. In 1.23.0, `docsSource` can say `hosted` even when `VISE_DOCS_OFFLINE=1` selects bundled docs. Re-run the original skill install command after a CLI upgrade. |
 
 ## Related
 
