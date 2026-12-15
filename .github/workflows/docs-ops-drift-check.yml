@@ -55,28 +55,34 @@ jobs:
           path: social-plus-docs
           fetch-depth: 0   # full history for the baseline worktree
 
+      - name: Resolve the comparison commit
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # A manual run checks the change introduced by the selected commit.
+          base=$(git rev-parse --verify "${PR_BASE_SHA:-HEAD^1}^{commit}")
+          echo "DOCS_BASE_SHA=$base" >> "$GITHUB_ENV"
+          echo "Comparing against $base"
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       # ---- Tier 1: MDX validity — ALWAYS runs, no token, blocking ----
-      # Scans only the .mdx files THIS PR changes (so a pre-existing break in an
-      # untouched file can't block an unrelated PR). Full-scan fallback if the
-      # base ref can't be resolved.
+      # Check only pages changed since the comparison commit.
       - name: MDX validity (build-breaker check)
         id: mdx
         continue-on-error: true   # let the comment post; the enforce step decides
         run: |
           set -o pipefail   # without this, `| tee` would mask check-mdx's non-zero exit
-          git fetch --no-tags --quiet origin "${{ github.base_ref }}" || true
-          python3 .docs-ops/ci/check-mdx.py --changed-since "origin/${{ github.base_ref }}" | tee "$RUNNER_TEMP/mdx.txt"
+          python3 .docs-ops/ci/check-mdx.py --changed-since "$DOCS_BASE_SHA" | tee "$RUNNER_TEMP/mdx.txt"
 
       - name: SDK page style (changed pages)
         id: sdk_style
         continue-on-error: true   # let the comment post; the enforce step decides
         run: |
           set -o pipefail
-          python3 .docs-ops/ci/check-sdk-style.py --changed-since "origin/${{ github.base_ref }}" | tee "$RUNNER_TEMP/sdk-style.txt"
+          python3 .docs-ops/ci/check-sdk-style.py --changed-since "$DOCS_BASE_SHA" | tee "$RUNNER_TEMP/sdk-style.txt"
 
       # ---- Tier 2: SDK-dependent drift + doc-as-test — only with the token ----
       - name: Checkout TypeScript SDK
@@ -102,7 +108,7 @@ jobs:
         continue-on-error: true
         run: |
           python3 .docs-ops/ci/check-drift.py \
-            --base origin/main \
+            --base "$DOCS_BASE_SHA" \
             --json-out "$RUNNER_TEMP/delta.json"
 
       - name: Build report (summary + PR comment body)
