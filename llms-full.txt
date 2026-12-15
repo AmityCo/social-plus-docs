@@ -80206,7 +80206,7 @@ Vise runs locally and supports TypeScript, React Native, Android, iOS, and Flutt
 npm install -g @amityco/social-plus-vise
 ```
 
-Run the command for your coding tool, then reopen it in the app's folder. After an upgrade, run `vise doctor` and refresh the skill with the same command. If you use a saved contract, review the [1.24.0 upgrade steps](/ai/vise/brownfield-day2#upgrade-from-vise-1-23-0).
+Run the command for your coding tool, then reopen it in the app's folder. After an upgrade, run `vise doctor` and refresh the skill with the same command. If you use a saved contract, review the [1.25.0 upgrade steps](/ai/vise/brownfield-day2#upgrade-from-vise-1-24-0).
 
 | Coding tool | Install its Vise skill |
 | --- | --- |
@@ -80324,7 +80324,7 @@ At this point you have evaluated how your agent plans. Checking the implementati
 
 ## Record a Preview evaluation
 
-The Vise 1.24.0 npm package includes a report template and a JSON Schema. For a global npm install, locate both files with these commands.
+Starting with 1.24.0, the Vise npm package includes a report template and a JSON Schema. For a global npm install, locate both files with these commands.
 
 ```sh
 preview="$(npm root -g)/@amityco/social-plus-vise/dist/public-preview"
@@ -80432,7 +80432,11 @@ The usual product questions — platform, screen or route, region, identity — 
 
 ## Staying on the UIKit path
 
-The skill keeps the agent honest about the boundary. Once UIKit is the chosen route, UIKit's installation, provider, behavior, and customization guidance is the implementation source — the agent shouldn't quietly rebuild a standard feed from raw SDK calls. Mixing in direct SDK code is reserved for behavior that's genuinely differentiated for your app.
+Once you choose UIKit, follow its installation, authentication and customization instructions. Keep standard screens in UIKit.
+
+For a hybrid plan, name the part your app will build with the SDK. For example, keep the standard feed in UIKit and add a custom activity summary in your app. If Vise asks which extension you mean, rerun your plan with `--answer solution_path=hybrid --answer "sdk_extension=activity summary"`.
+
+  If the plan asks for version review, check `capabilityAvailability.unknown` before continuing. For example, Vise 1.25.0 can recognize React Native SDK 7.36.0 and still stop a group chat plan because it lacks version-specific evidence for sending messages. Keep your selected path and verify the affected capabilities against the installed SDK before implementing them.
 
 ## What "done" looks like
 
@@ -80494,7 +80498,7 @@ Then open the feed as a member, scroll to older posts, open one, and return. Com
 
 > Check the current integration and earlier work in CI, interpret exit codes, and decide which project tests to require.
 
-After the first integration is green, keep it verifiable after the coding-agent conversation ends. Commit the `sp-vise/` folder with the application, then run Vise as a read-only CI gate.
+After the first integration is green, keep it verifiable after the coding-agent conversation ends. Commit the reviewed contract files in `sp-vise/` with the application. Keep private logs and captures in access-controlled storage. Restore any required evidence before running the read-only CI checks.
 
 ## What the CI gate protects
 
@@ -80508,7 +80512,7 @@ Review the gate output for the current feature and earlier work.
 
 For example, a change to replies can pass its own checks and still break a rule recorded for the feed. Run the project's build and tests and replay the affected member journey to check its behavior.
 
-Starting with Vise 1.24.0, both `--ci` and `--all-engagements` fail if a capability selected for a recorded outcome is missing or unknown. Find the affected outcome in `engagements`. Inspect `selectedOptionalCapabilities.failed` and `selectedOptionalCapabilities.unknown` for the capability IDs. See [how to refresh an existing contract](/ai/vise/brownfield-day2#upgrade-from-vise-1-23-0).
+Starting with Vise 1.24.0, both `--ci` and `--all-engagements` fail if a capability selected for a recorded outcome is missing or unknown. Find the affected outcome in `engagements`. Inspect `selectedOptionalCapabilities.failed` and `selectedOptionalCapabilities.unknown` for the capability IDs. See [how to refresh an existing contract](/ai/vise/brownfield-day2#upgrade-from-vise-1-24-0).
 
   In Vise 1.23.0, `--ci` and `--all-engagements` can pass after an earlier feature loses an explicitly selected capability. Also run `vise status .`, read `previousEngagements` and check each outcome that differs from the active one. For example, run `vise check . --engagement add-feed` for a recorded feed. Require these checks alongside the aggregate job.
 
@@ -80526,14 +80530,36 @@ The command reads the contract without compiling the app or running its tests. K
 
 Keep the command read-only in CI. Changes to contracts, attestations, baselines, runtime waivers, or policy selections should be deliberate reviewable changes made before the pipeline runs.
 
-For a more diagnostic pipeline, verify retained runtime evidence or the repository policy source in separate read-only steps before the composed gate:
+For an organization policy, run `vise policy status . --ci` in a separate required step.
+
+## Require a member action
+
+A feed can load while its Report button is hidden, ignores taps or sends the wrong reply ID. In Vise 1.25.0, you can require a result from your browser or device test alongside the source checks.
+
+1. Declare the surface and include the files that control the action. On Web, add the relevant stylesheet with `--source src/styles.css` alongside the screen and handler files. A change to a listed file makes the old evidence stale.
+2. Have a trusted test open another member’s post and reply. Check that each control is visible and responds to input. Use a test double to verify that cancelling sends nothing and confirming sends the correct target ID. Keep the test itself as a required job.
+3. Have the runner write `artifacts/report-actions.json` with a `claim` of `report-actions` and a `status` of `passed` only if every assertion succeeds. Retain failed results too. Include this entry in the `artifacts` array of the [runtime receipt context](/ai/vise/release-assurance#record-a-runtime-receipt).
+
+```json
+{
+  "id": "report-actions",
+  "kind": "runner-receipt",
+  "path": "artifacts/report-actions.json",
+  "retention": "through-release-review"
+}
+```
+
+Restore the receipt and its referenced files at the recorded paths in CI. For a surface named `post-detail`, require both commands and stop on the first failure.
 
 ```sh
-vise smoke verify . \
-  --evidence sp-vise/evidence/runtime-smoke/<surface>.json
-vise policy status . --ci
+set -eu
 vise check . --ci
+vise smoke verify . \
+  --evidence sp-vise/evidence/runtime-smoke/post-detail.json \
+  --require-claim report-actions
 ```
+
+Only `passed` exits 0. A missing full receipt exits 2. A failed or missing claim, stale evidence or a changed artifact exits 1. Repeat `--require-claim` with a different ID for each additional result. Vise checks the recorded result and file integrity. The runner determines what the test actually exercises.
 
 ## Read the outcome
 
@@ -80602,11 +80628,31 @@ A full runtime receipt checks the recorded surface, source and listed build arti
 
 Organization Policy Operations identifies accepted, changed, expired, superseded, or revoked policy and routes the exact owner without accepting an update automatically.
 
+## Record a runtime receipt
+
+Before the run, declare the surface and save an Integration Passport with `vise passport . --write`. Record the actual execution time, source revision, build ID, build files, runner and saved Passport path in your receipt context. Add any [interaction results](/ai/vise/ci-verification#require-a-member-action) from the same run. Use paths relative to the app directory.
+
+For a global npm install, locate the input schema with the following command.
+
+```sh
+cat "$(npm root -g)/@amityco/social-plus-vise/docs/runtime-receipt-input.schema.json"
+```
+
+For a surface named `post-detail`, use the marker log from that run.
+
+```sh
+vise smoke . --surface post-detail \
+  --log artifacts/browser.log \
+  --receipt-context sp-vise/runtime-receipt-context.json
+```
+
+Confirm that `runtimeReceipt` is `recorded`. Retain the scoped evidence under `sp-vise/evidence/runtime-smoke/` and the files it references. Keep sensitive data out of logs, screenshots and other shared files.
+
 ## Check a fixed global feed
 
 Reaching the last page tells you that the server returned no further cursor. To check for missing posts in a controlled test, establish the expected set independently before the run. For example, use a test member with known memberships and confirm which fixture posts should appear. For an ordinary feed with no declared inventory, limit your conclusion to the pages you observed.
 
-In Vise 1.24.0, compute a lowercase SHA-256 digest of each exact post ID locally. Supply at least two distinct digests, one for each expected post. This example assumes a fixed two-post feed with a page size of one.
+Starting with Vise 1.24.0, compute a lowercase SHA-256 digest of each exact post ID locally. Supply at least two distinct digests, one for each expected post. This example assumes a fixed two-post feed with a page size of one.
 
 ```sh
 vise smoke declare . --surface feed --expect populated --target-type global \
@@ -80711,6 +80757,8 @@ If the integration predates Vise, pre-existing findings can be recorded as a bas
 
 If earlier features were built with Vise, they stay recorded and re-verifiable. Ask the agent to report earlier-feature drift separately from the current work.
 
+When you switch from a green SDK setup to a feed, `vise init` can exit 7 with `needs-engagement-supersede-confirmation`. Review the current and proposed outcomes. If the switch is intentional, repeat the same command with `--supersede-engagement`. Vise records the setup before activating the feed. Run `vise check . --engagement setup-sdk` to check the earlier work and `vise check . --ci` to check both.
+
 If your team tracks whether the change helped members, agree on the metric and observation period. Supply reviewed, aggregate before-and-after figures from your analytics. Vise can record the comparison locally. Your team interprets the result and decides what to change next.
 
 ## What "done" looks like
@@ -80745,9 +80793,36 @@ vise run-sensors . --dry-run
 
   On Vise 1.23.0, also [check each earlier outcome](/ai/vise/ci-verification#what-the-ci-gate-protects) to catch missing selected capabilities. See the [command reference](/ai/vise/cli-reference) for baseline and evidence options.
 
+## Upgrade from Vise 1.24.0
+
+Use the same version locally and in CI. For a global install, run these commands in your app folder.
+
+```sh
+npm install -g @amityco/social-plus-vise@1.25.0
+vise --version
+vise doctor
+vise impact . --format human
+vise check . --ci
+```
+
+Refresh your [coding tool’s skill](/ai/vise/overview#get-started) if needed. Vise 1.25.0 checks whether a moderation action is connected to a UI handler. A Report label or an unused helper can leave the action unverified. If the handler calls through a wrapper, review the entire path from the control to the action.
+
+| Platform | Feed rule | Comment and chat rules |
+| --- | --- | --- |
+| Android | 2 → 3 | 2 → 3 |
+| iOS | 2 → 3 | 2 → 3 |
+| Web (TypeScript) | 2 → 4 | 2 → 3 |
+| React Native | 3 → 4 | 3 → 4 |
+| Flutter | 2 → 3 | 2 → 3 |
+
+- **Exit 4** indicates a change to the active contract. Review the rule changes, rerun `vise init` with your original request and confirmed answers, then review the diff in `sp-vise/`. Check that your scope is unchanged.
+- **Exit 11** indicates a failure in recorded work. Identify the affected outcome in `engagements`. For an earlier feed, run `vise check . --engagement add-feed`. Restore any missing behavior and refresh the affected evidence.
+
+An attestation for an earlier rule version cannot clear the revised rule. Open the screen as a member, check that the control works on the intended item and [require the interaction in CI](/ai/vise/ci-verification#require-a-member-action). Rerun `vise check . --ci` after the repair.
+
 ## Upgrade from Vise 1.23.0
 
-Use the same CLI version on developer machines and in CI. For a global install, run the following commands in the app folder.
+The following steps cover the 1.23.0 to 1.24.0 upgrade. For the later rule changes, see [Upgrade from Vise 1.24.0](#upgrade-from-vise-1-24-0).
 
 ```sh
 npm install -g @amityco/social-plus-vise@1.24.0
@@ -80926,9 +81001,11 @@ These MCP tools correspond to a subset of [CLI commands](/ai/vise/cli-reference)
 | `analyze_sdk_release` | `vise sdk-release` | Explain exact-snapshot SDK assurance or diff two extracted SDK surface snapshots |
 | `plan_integration` | `vise plan` | Grounded plan with docs citations and intake |
 | `init_compliance` | `vise init` | Write the `sp-vise/` contract |
+| `init_engagement` | `vise engagement init` or `vise engagement extend` | Create an engagement. To extend a limited scope in 1.25.0, send only `repoPath`, `"extendScope": true` and `"scope": ["add-chat"]`. The existing identity and consent stay unchanged. |
+| `show_engagement` | `vise engagement show` | Read the recorded scope before extending it. |
 | `check_compliance` | `vise check` + lifecycle summary | Validate the code against the contract and add the same `customerOperations` build, Day-2, and release routing returned by CLI `vise status` |
 | `assess_policy_operations` | `vise policy status` | Read the repository policy source, lifecycle and trust state, deterministic update impact, and exact owner routing |
-| `verify_runtime_receipt` | `vise smoke verify` | Verify retained source/build/runner/surface/artifact/Passport bindings without relaunching the app |
+| `verify_runtime_receipt` | `vise smoke verify` | Verify the retained receipt, source, build, artifacts and Passport without relaunching the app. In 1.25.0, pass `"requiredClaims": ["report-actions"]` to [require an interaction](/ai/vise/ci-verification#require-a-member-action). Check that the returned `status` is `passed`. |
 | `generate_integration_passport` | `vise passport` | Compose a digest-bound, sanitized integration handoff; read-only unless writing is explicit |
 | `verify_integration_passport` | `vise passport verify` | Recompute Passport claims and local evidence hashes without repairing the project |
 | `compare_integration_passports` | `vise passport compare` | Compare handoffs and compose the Governed Release Review decision |
@@ -81025,7 +81102,7 @@ See [Read the result](/ai/vise/how-it-works#read-the-result) for what each state
 
 ## Check exit codes
 
-Vise 1.24.0 checks selected capabilities on recorded outcomes in both aggregate modes. See the [upgrade steps](/ai/vise/brownfield-day2#upgrade-from-vise-1-23-0) for revised moderation rules and existing attestations.
+Starting with 1.24.0, Vise checks selected capabilities on recorded outcomes in both aggregate modes. See the [upgrade steps](/ai/vise/brownfield-day2#upgrade-from-vise-1-24-0) for revised moderation rules and existing attestations.
 
   Vise 1.23.0 can miss a selected capability that disappeared from an earlier engagement in aggregate mode. Follow the [per-outcome check instructions](/ai/vise/ci-verification#what-the-ci-gate-protects) in addition to `--ci` or `--all-engagements`.
 
@@ -81053,16 +81130,17 @@ In CI, use `ci.exitCode` for the final decision. An active compliance failure ta
 | `vise baseline [path]` | Snapshot pre-existing rule findings so `--new-only` can exclude them. Record it right after `vise init`, before writing code; the feature you asked for is never baselined — it still has to be built |
 | `vise attest [path] --rule <id> --signer host-agent --confidence high --evidence-file evidence.json --rationale "..."` | Record that a rule is satisfied through architecture the check can't see |
 | `vise sync [path]` | Persist deterministic-pass evidence after a green check |
-| `vise smoke declare [path] --surface <id> [--route <route>] [--target-type <type>] [--expected-post-sha256 <hex> ...]` | Declare the surface, route and SDK target. In 1.24.0, repeat the digest flag to [check a fixed global feed](/ai/vise/release-assurance#check-a-fixed-global-feed). |
+| `vise smoke declare [path] --surface <id> [--route <route>] [--target-type <type>] [--source <file> ...] [--expected-post-sha256 <hex> ...]` | Declare the surface, route and SDK target. In 1.25.0, include relevant Web stylesheets as sources. Starting with 1.24.0, repeat the digest flag to [check a fixed global feed](/ai/vise/release-assurance#check-a-fixed-global-feed). |
 | `vise smoke [path] --log <file> [--surface <id> ...] [--receipt-context <json>]` | Assess normalized runtime markers and write independent per-surface receipts. Marker surface, route, and target must match the declaration; strict receipt context additionally binds source, build, runner, artifacts, and prior Passport lineage |
-| `vise smoke verify [path] --evidence <scoped-runtime-smoke.json>` | Read-only receipt verification without relaunching the app; distinguishes `absent`, `stale`, `tampered`, `failed`, and `passed` |
+| `vise smoke verify [path] --evidence <scoped-runtime-smoke.json> [--require-claim <id> ...]` | Verify retained evidence without launching the app. In 1.25.0, [require a passing runner result](/ai/vise/ci-verification#require-a-member-action) for each named ID. Only `passed` exits 0. |
 | `vise smoke waive [path] --reason "..." --mode declined\|deviceless` | Record an auditable runtime-proof waiver |
 
 ## Engagement history
 
 | Command | Purpose |
 | --- | --- |
-| `vise engagement init [path] --tier <tier> --customer-id <id> --scope <outcome,...>` | Record the contractual broad-social engagement scope, with optional target date, reviewer, and evidence-upload consent |
+| `vise engagement init [path] [--scope <outcome,...>] [--tier <tier>] [--customer-id <id>]` | Create a local engagement. Omit the scope to allow every outcome. The tier defaults to `free`. Review optional contact details and evidence-sharing consent before saving. |
+| `vise engagement extend [path] --scope <outcome,...>` | In 1.25.0, add outcomes to a limited scope. For example, `vise engagement extend . --scope add-chat` adds chat once and preserves the other outcomes, identity and consent. |
 | `vise engagement show [path]` | Read the recorded engagement-scope artifact |
 
 ## Project sensors
