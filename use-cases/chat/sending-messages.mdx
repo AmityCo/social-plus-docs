@@ -15,11 +15,10 @@ await MessageRepository.createMessage({
 });
 
 // Query 20 most recent messages
-const liveCollection = MessageRepository.getMessages({
-  subChannelId: channelId,
-  limit: 20,
-});
-liveCollection.on('dataUpdated', (messages) => renderMessages(messages));
+const unsubscribe = MessageRepository.getMessages(
+  { subChannelId: channelId, limit: 20, sortBy: 'segmentDesc' },
+  ({ data: messages }) => renderMessages(messages),
+);
 
 // Edit a message
 await MessageRepository.updateMessage(messageId, {
@@ -95,8 +94,10 @@ try {
 }
 
 // Receive (Live Collection — no try/catch needed)
-const feed = MessageRepository.getMessages({ subChannelId: channelId });
-feed.on('dataUpdated', (msgs) => console.log(msgs.length, 'messages'));
+const unsubscribe = MessageRepository.getMessages(
+  { subChannelId: channelId },
+  ({ data: msgs }) => console.log(msgs.length, 'messages'),
+);
 ```
 
 ## Step-by-Step Implementation
@@ -119,27 +120,32 @@ feed.on('dataUpdated', (msgs) => console.log(msgs.length, 'messages'));
   </Step>
   <Step title="Query message history with pagination">
     ```typescript
-    const liveCollection = MessageRepository.getMessages({
-      subChannelId: channelId,
-      limit: 20,           // Load 20 messages per page
-      reverse: true,       // Newest first (typical chat layout)
-    });
+    let loadOlder: (() => void) | undefined;
 
-    // Initial render + any future updates
-    liveCollection.on('dataUpdated', (messages) => {
-      setMessages(messages);
-    });
+    const unsubscribe = MessageRepository.getMessages(
+      {
+        subChannelId: channelId,
+        limit: 20,             // Load 20 messages per page
+        sortBy: 'segmentDesc', // Newest first (typical chat layout)
+      },
+      ({ data: messages, hasNextPage, onNextPage }) => {
+        // Initial render + any future updates
+        setMessages(messages);
+        loadOlder = hasNextPage ? onNextPage : undefined;
+      },
+    );
 
     // Load older messages
-    if (liveCollection.hasPrevPage) {
-      liveCollection.prevPage();
-    }
+    loadOlder?.();
+
+    // Stop observing when the screen closes
+    unsubscribe();
     ```
 
     → [Query Messages](/social-plus-sdk/chat/messaging-features/messages/query-and-filter-messages)
   </Step>
   <Step title="Subscribe to real-time updates">
-    The Live Collection already handles real-time updates — new messages, edits, and deletions all trigger `dataUpdated`. No extra setup required.
+    The Live Collection already handles real-time updates: new messages, edits, and deletions all trigger the `getMessages` callback. No extra setup required.
 
     Channel and message subscriptions keep documented SDK data current, but they do not expose typing-indicator state. Do not infer “typing” from user presence, a channel subscription, or message-collection activity.
 
@@ -184,7 +190,7 @@ feed.on('dataUpdated', (msgs) => console.log(msgs.length, 'messages'));
 </Warning>
 
 <Warning>
-**Forgetting to dispose Live Collections** — Every `liveCollection.on('dataUpdated', …)` subscription holds an open connection. Always call `liveCollection.dispose()` when your component unmounts to prevent memory leaks and ghost re-renders.
+**Forgetting to unsubscribe from Live Collections**: every `MessageRepository.getMessages(params, callback)` subscription stays active until you stop it. Call the `unsubscribe` function it returns when your component unmounts to prevent memory leaks and ghost re-renders.
 </Warning>
 
 ## Best Practices
