@@ -12080,7 +12080,7 @@ Use these APIs to show unread counts and to mark messages as read.
 
 | Data | Source |
 | --- | --- |
-| `unreadCount` / `isMentioned` | Channel or subchannel model returned by the SDK. |
+| `unreadCount` / `isMentioned` | Channel model returned by the SDK. |
 | Total unread count | SDK aggregate unread observer for the current user. |
 
 ## Related Topics
@@ -16183,7 +16183,6 @@ Use channel unread count when your app needs inbox badges, mention indicators, o
 | Channel count | `channel.unreadCount` | `channel.unreadCount` | `channel.getUnreadCount()` | `channel.unreadCount` |
 | Channel mention | `channel.isMentioned` | `channel.isMentioned` | `channel.isMentioned()` | `channel.isMentioned` |
 | Support flag | `channel.isUnreadCountSupport` | `channel.isUnreadCountSupported` | `channel.isUnreadCountSupport()` | Not exposed |
-| Subchannel aggregate on channel | `channel.subChannelsUnreadCount` | `channel.subChannelsUnreadCount` | `channel.getSubChannelsUnreadCount()` | Not exposed |
 | Total channel unread | `ChannelRepository.getTotalChannelsUnread(callback)` | `channelRepository.getTotalChannelsUnread()` | `channelRepository.getTotalChannelUnread()` | `getChannelTotalUnreads()` |
 
 ## Parameters
@@ -16197,7 +16196,7 @@ Use channel unread count when your app needs inbox badges, mention indicators, o
 
 ## Read Channel Unread State
 
-Read unread count and mention state from the channel object. If the platform exposes a support flag, check it before showing unread count for channel types that do not support markers.
+Read unread count and mention state from the channel object. On TypeScript, iOS, and Android, check the support flag before you show a badge. It is true for community, conversation, and broadcast channels, and false for live channels.
 
 
 ```typescript TypeScript
@@ -16215,7 +16214,6 @@ const unsubscribe = ChannelRepository.getChannel(
       renderResults({
         unreadCount: channelSnapshot.unreadCount,
         isMentioned: channelSnapshot.isMentioned,
-        subChannelsUnreadCount: channelSnapshot.subChannelsUnreadCount,
       });
     }
   },
@@ -16237,7 +16235,6 @@ token = channelRepository.getChannel(channelId).observe { liveObject, error in
         showSuccessMessage([
             "unreadCount": channel.unreadCount,
             "isMentioned": channel.isMentioned,
-            "subChannelsUnreadCount": channel.subChannelsUnreadCount
         ])
     }
 }
@@ -16251,7 +16248,6 @@ if (currentChannel.isUnreadCountSupport()) {
         mapOf(
             "unreadCount" to currentChannel.getUnreadCount(),
             "isMentioned" to currentChannel.isMentioned(),
-            "subChannelsUnreadCount" to currentChannel.getSubChannelsUnreadCount(),
         ),
     )
 }
@@ -16336,10 +16332,9 @@ AmityChatClient.newChannelRepository()
 
 ## Implementation Notes
 
-    Per-channel values come from channel or subchannel models, so update the UI from SDK observations instead of maintaining a separate unread counter.
+    Per-channel values come from channel models, so update the UI from SDK observations instead of maintaining a separate unread counter.
     Total channel unread is derived from locally synced channels. Fetch the channel list at least once before the count reflects an accurate total.
     Use `isMentioned` to visually prioritize channels where the current user has unread mentions.
-    When your app uses subchannels directly, read subchannel unread fields from the subchannel model where the platform exposes them.
     Mark messages as read from the message model to update unread state.
 
 ## Related Topics
@@ -16367,7 +16362,6 @@ Mark messages as read when a user views them, so the unread count goes down. The
 | --- | --- | --- |
 | `message` | Yes | Message model returned by `getMessage` or a message query. |
 | `messageId` | Yes when fetching first | Message ID used to retrieve a message before marking it read. |
-| `subChannelId` | Indirect | The SDK reads this from the message model where needed. |
 | `channelSegment` / segment | Indirect | The SDK reads this from the message model to sync the read position. |
 
 ## Mark Message Read
@@ -51141,8 +51135,8 @@ const unsubscribe = ChannelRepository.getChannels(
   },
 );
 
-// Mark channel as read (resets unread count to 0)
-await channel.markAsRead();
+// Mark a message as read when the user sees it (lowers the unread count)
+message.markRead();
 ```
 Full walkthrough below ↓
 
@@ -51155,9 +51149,9 @@ graph TD
     A[New message arrives] --> B[Server increments unreadCount]
     B --> C[Live Collection pushes update]
     C --> D[Channel badge shows unreadCount]
-    D --> E{User opens channel?}
-    E -->|Yes| F[markAsRead called]
-    F --> G[unreadCount resets to 0]
+    D --> E{User sees the message?}
+    E -->|Yes| F[message.markRead called]
+    F --> G[unreadCount goes down]
     E -->|No| D
     A --> J{Contains @mention?}
     J -->|Yes| K[isMentioned = true]
@@ -51184,9 +51178,6 @@ import { ChannelRepository } from '@amityco/ts-sdk';
 try {
   const channel = await ChannelRepository.getChannel(channelId);
   console.log(`${channel.unreadCount} unread, mentioned: ${channel.isMentioned}`);
-
-  // After the user opens the channel view
-  await channel.markAsRead();
 } catch (error) {
   console.error('Failed to read channel status:', error);
 }
@@ -51215,7 +51206,7 @@ const unsubscribe = ChannelRepository.getChannels(
 ```
 
     → [Channel Unread Count](/social-plus-sdk/chat/engagement-features/unread-status/channel-unread-count)
-    Some channel configurations do not support unread counts (e.g., channels joined before unread tracking was enabled). Always check `isUnreadCountSupport` before rendering the badge:
+    Unread counts are for community, conversation, and broadcast channels. Live channels do not support them. Check `isUnreadCountSupport` before you show the badge:
 
 ```typescript
 channels.forEach(channel => {
@@ -51228,14 +51219,16 @@ channels.forEach(channel => {
 ```
 
     → [Unread Count Support](/social-plus-sdk/chat/engagement-features/unread-status/channel-unread-count)
-    Call `markAsRead` as soon as the user views the channel. Deferring this call creates a confusing experience where the user has already read messages but still sees a badge.
+    Call `message.markRead()` on the newest message that is visible in the chat. This also marks the older messages in the channel as read. Call it again when a new message appears while the chat is open.
 
 ```typescript
-// Call when the channel view mounts or becomes active
-async function onChannelOpen(channel: Amity.Channel) {
-  await channel.markAsRead();
+// Call when the newest visible message changes
+function onNewestVisibleMessage(message: Amity.Message) {
+  message.markRead();
 }
 ```
+
+    → [Mark Messages as Read](/social-plus-sdk/chat/engagement-features/unread-status/message-read-status)
 
 ## Connect to Moderation & Analytics
 
@@ -51248,9 +51241,9 @@ async function onChannelOpen(channel: Amity.Channel) {
 
 ## Common Mistakes
 
-**Calling `markAsRead` too early** — If you call `markAsRead` when the channel row is tapped rather than when the message list is visible, messages might be marked read before the user sees them. Call it inside the component that shows the message list (`componentDidMount` / `onResume` / `viewDidAppear`).
+**Calling `markRead` too early**: If you call `markRead` when the user taps the channel row, messages can be marked as read before the user sees them. Call it from the message list, when the message is visible on screen.
 
-**Rendering unread counts on unsupported channels** — Always check `isUnreadCountSupport`. Rendering a badge of `0` (not null) from an unsupported channel is misleading — it implies tracking is working when it isn't.
+**Showing unread counts on unsupported channels**: Always check `isUnreadCountSupport`. A badge of `0` on an unsupported channel looks like there is nothing to read.
 
 ## Best Practices
 
@@ -68893,7 +68886,7 @@ curl --location --globoff 'https://api.sg.amity.co/api/v4/posts?targetId=COMMUNI
     Upload APNs (.p12 or key) selecting "Apple Push Notification service SSL (Sandbox & Production)" so a single cert covers both.
     Not recommended / unsupported. Use a package manager (npm, Yarn, pnpm) for versioned SDK distribution.
     Query the users you blocked with `getBlockedUsers()` / `getAllBlockedUsers()`. To read the reverse direction — users who blocked you — use `getBlockingUsers()` / `getAllBlockingUsers()`. Docs: [Manage Blocked Users](/social-plus-sdk/social/user-relationship/blocking/manage-blocked-users) and [Users Who Blocked You](/social-plus-sdk/social/user-relationship/blocking/manage-blocking-users).
-    Call SDK mark-read API or start/stop reading subchannel utilities (unread-count docs). Ensures backend updates unread counters.
+    Call `message.markRead()` when the user sees a message. This lowers the unread count of the channel. Docs: [Mark Messages as Read](/social-plus-sdk/chat/engagement-features/unread-status/message-read-status).
     Poll post type not yet supported in current Flutter SDK (only video/image/file). Track changelog for availability.
     The SDK provides two methods:<br/>
         •        Search Users — Find users by displayName (min 3 characters), ranked by relevance<br/>
