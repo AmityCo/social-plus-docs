@@ -63,7 +63,7 @@ description: "Public WidgetKit API on iOS, Android, and Web"
         val sessionTimeoutMs: Long = 15_000,
         val visitorAuth: SPVisitorAuth? = null,
     )
-    class SPLayoutService(val apiKey: String)
+    class SPLayoutService(val apiKey: String, val baseUrlOverride: String? = null)
     class SPVisitorAuth(val authSignature: String, val authSignatureExpiresAt: DateTime) // org.joda.time.DateTime
     class SPLoginOptions(val userId: String, val displayName: String? = null, val authToken: String? = null)
     ```
@@ -73,7 +73,7 @@ description: "Public WidgetKit API on iOS, Android, and Web"
     public struct SPWidgetConfig {
       public init(layoutService: SPLayoutService, sessionTimeout: TimeInterval = 15, visitorAuth: SPVisitorAuth? = nil)
     }
-    public struct SPLayoutService { public init(apiKey: String) }
+    public struct SPLayoutService { public init(apiKey: String, baseURLOverride: URL? = nil) }
     public struct SPVisitorAuth { public init(authSignature: String, authSignatureExpiresAt: Date) }
     public struct SPLoginOptions { public init(userId: String, displayName: String? = nil, authToken: String? = nil) }
     ```
@@ -85,7 +85,7 @@ description: "Public WidgetKit API on iOS, Android, and Web"
       sessionTimeoutMs?: number          // default 15000
       visitorAuth?: SPVisitorAuth        // secure-mode networks only
     }
-    interface SPLayoutService { apiKey: string }
+    interface SPLayoutService { apiKey: string; baseUrlOverride?: string }
     interface SPVisitorAuth { authSignature: string; authSignatureExpiresAt: string } // ISO 8601
     interface SPLoginOptions { userId: string; displayName?: string; authToken?: string }
     ```
@@ -98,10 +98,13 @@ description: "Public WidgetKit API on iOS, Android, and Web"
   <Tab title="Android">
     ```kotlin Android
     class SPWidgetRenderOptions(
+        val onIntent: (SPWidgetIntent) -> Boolean = { false },              // true takes the event
         val onStateChanged: (SPWidgetState, SPWidgetError?) -> Unit = { _, _ -> },
         val onHeightChanged: (heightDp: Int) -> Unit = { },
         val onReloadFailed: (SPWidgetError) -> Unit = { },
+        val fallback: SPWidgetFallback? = null,                             // null: Hide
         val onDismiss: (SPWidgetIntent, SPWidgetDismissReason) -> Unit = { _, _ -> },
+        val skeleton: String? = null,                                       // "none" or "skeleton.<name>"
         val destination: Map<String, Any>? = null,
         val presentation: SPWidgetSheetPresentation? = null,
     )
@@ -110,10 +113,13 @@ description: "Public WidgetKit API on iOS, Android, and Web"
   <Tab title="iOS">
     ```swift iOS
     public struct SPWidgetRenderOptions {
-      public init(onStateChanged: @escaping (SPWidgetState, SPWidgetError?) -> Void = { _, _ in },
+      public init(onIntent: @escaping (SPWidgetIntent) -> Bool = { _ in false },  // true takes the event
+                  onStateChanged: @escaping (SPWidgetState, SPWidgetError?) -> Void = { _, _ in },
                   onHeightChanged: @escaping (CGFloat) -> Void = { _ in },          // points
                   onReloadFailed: @escaping (SPWidgetError) -> Void = { _ in },
+                  fallback: SPWidgetFallback? = nil,                                // nil: .hide
                   onDismiss: @escaping (SPWidgetIntent, SPWidgetDismissReason) -> Void = { _, _ in },
+                  skeleton: String? = nil,                                          // "none" or "skeleton.<name>"
                   destination: [String: Any]? = nil,
                   presentation: SPWidgetSheetPresentation? = nil)
     }
@@ -122,10 +128,13 @@ description: "Public WidgetKit API on iOS, Android, and Web"
   <Tab title="Web">
     ```ts Web
     interface SPWidgetRenderOptions {
+      onIntent?: (intent: SPWidgetIntent) => boolean     // true takes the event
       onStateChanged?: (state: SPWidgetState, error?: SPWidgetError) => void
       onHeightChanged?: (heightPx: number) => void
       onReloadFailed?: (error: SPWidgetError) => void
+      fallback?: SPWidgetFallback                        // default 'HIDE'
       onDismiss?: (intent: SPWidgetIntent, reason: SPWidgetDismissReason) => void
+      skeleton?: string                                  // "none" or "skeleton.<name>"
       destination?: Record<string, unknown>
       presentation?: SPWidgetSheetPresentation
     }
@@ -140,9 +149,20 @@ description: "Public WidgetKit API on iOS, Android, and Web"
 | `SPWidgetIntent` | `name: String`, `context: [String: Any]` | `name: String`, `context: Map<String, Any>` | `name: string`, `context: Record<string, unknown>` |
 | `SPWidgetState` | `.loading .content .empty .error` | `LOADING CONTENT EMPTY ERROR` | `'LOADING' 'CONTENT' 'EMPTY' 'ERROR'` |
 | `SPWidgetDismissReason` | `.closed .host .session` | `CLOSED HOST SESSION` | `'CLOSED' 'HOST' 'SESSION'` |
-| `SPWidgetSheetPresentation` | `.sheet .dialog` | `SHEET DIALOG` | `'sheet' 'dialog'` |
+| `SPWidgetSheetPresentation` | `.sheet .dialog` (unset: sheet below 900pt window width, dialog from 900pt) | `SHEET DIALOG` (unset: sheet below 900dp, dialog from 900dp) | `'sheet' 'dialog'` (unset: sheet below 900px, dialog from 900px) |
+| `SPWidgetFallback` | `.hide .error` (default `.hide`) | `Hide Error` (default `Hide`) | `'HIDE' 'ERROR'` (default `'HIDE'`) |
 | `SPWidgetConfigError` | `field`, `rule` | `field`, `rule` | `field`, `rule` |
 
 ## Web Element
 
 `<sp-widget placement="<slotId>">` is the declarative form of `render`. Set its `options` property (`SPWidgetRenderOptions`) for callbacks. Importing the package registers it.
+
+The element dispatches these bubbling `CustomEvent`s:
+
+| Event | `detail` | Notes |
+|---|---|---|
+| `sp:intent` | `SPWidgetIntent` | Cancelable: `preventDefault()` takes the event, like `onIntent` returning `true` |
+| `sp:state` | `{ state: SPWidgetState; error?: SPWidgetError }` | |
+| `sp:height` | `{ height: number }` | CSS px |
+| `sp:dismiss` | `{ intent: SPWidgetIntent; reason: SPWidgetDismissReason }` | |
+| `sp:reloadfailed` | `{ error: SPWidgetError }` | |
