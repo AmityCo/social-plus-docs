@@ -1,0 +1,134 @@
+---
+title: "Hana API"
+sidebarTitle: "Introduction"
+description: "Manage Hana's settings, AI users, documents, and replies from your server."
+---
+
+The Hana API does what the [Hana pages in the Console](/ai/hana/overview) do. Use it to keep documents in sync with your help center, review suggestions in your own tool, or report on replies.
+
+<Info>
+  Hana is a **pilot** and is turned on per network by social.plus. Until then, requests return `404`. The API may change before general release.
+</Info>
+
+## Base URL
+
+```text
+https://hana-core-api-1049548660355.us-central1.run.app
+```
+
+Every path starts with `/v1/networks/{network_id}`.
+
+## Authentication
+
+Send two headers with every request:
+
+| Header | Value |
+| --- | --- |
+| `Authorization` | `Bearer` and an [admin token](/analytics-and-moderation/console/settings/admin-tokens) that belongs to the network in the path |
+| `Region` | The region of your network: `us`, `eu`, or `sg` |
+
+The admin must have access to Hana. A super admin gives access in **Hana → Setup → Access**. See [Give admins access](/ai/hana/set-up#give-admins-access). Only super admins can use the two access endpoints.
+
+<Warning>
+  Call the API from your server, never from an app or a web page. An admin token gives administrative access to your network, and the API doesn't accept browser requests from your own site.
+</Warning>
+
+## Names in the API and the Console
+
+| Console | API |
+| --- | --- |
+| AI user | `persona` |
+| Help response, Keep engaged | `help`, `engage` |
+| Suggest, On its own | `mode`: `suggest`, `auto` |
+| Wait (minutes) | `wait_seconds` (seconds) |
+| Pause Hana, Resume Hana | `working`: `false`, `true` |
+| Suggestion | `status`: `suggested` |
+| Publishing, Published, Could not publish | `status`: `posting`, `posted`, `failed` |
+| Send, Dismiss | `approve`, `dismiss` |
+
+## IDs
+
+social.plus API responses contain public IDs and internal IDs (`_id`). Hana uses both:
+
+| Field | Which ID |
+| --- | --- |
+| `user_id` of a persona | The user's public `userId` |
+| `community_ids`, `target_id` | The community's internal `_id` |
+| `post_id` | The post's internal `_id` |
+| `comment_id` | The comment's public `commentId` |
+| `admin_user_ids`, `decided_by` | The admin's `userId` |
+
+## Example: review a suggestion
+
+Set your values first:
+
+```bash
+export HANA="https://hana-core-api-1049548660355.us-central1.run.app/v1/networks/YOUR_NETWORK_ID"
+export ADMIN_TOKEN="YOUR_ADMIN_TOKEN"
+export REGION="us"
+```
+
+<Steps>
+  <Step title="List the suggestions that are waiting">
+    ```bash
+    curl "$HANA/activities?status=suggested&limit=20" \
+      -H "Authorization: Bearer $ADMIN_TOKEN" \
+      -H "Region: $REGION"
+    ```
+
+    Each activity has the reply in `comment_text`, the post in `post_id`, and the documents it used in `document_ids`.
+  </Step>
+  <Step title="Send it, with your own text if you like">
+    ```bash
+    curl -X POST "$HANA/activities/ACTIVITY_ID/approve" \
+      -H "Authorization: Bearer $ADMIN_TOKEN" \
+      -H "Region: $REGION" \
+      -H "Content-Type: application/json" \
+      -d '{"text": "Yes, you can bring one guest, Kai. Add them to your booking in the app by Friday noon."}'
+    ```
+
+    To publish Hana's text unchanged, send no body.
+  </Step>
+  <Step title="Check that it was published">
+    ```bash
+    curl "$HANA/activities/ACTIVITY_ID" \
+      -H "Authorization: Bearer $ADMIN_TOKEN" \
+      -H "Region: $REGION"
+    ```
+
+    `status` changes from `posting` to `posted` or `failed`, usually within about a minute. Once it's `posted`, `comment_id` holds the ID of the comment.
+  </Step>
+</Steps>
+
+## Example: add a document
+
+```bash
+curl -X POST "$HANA/personas/PERSONA_ID/documents" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Region: $REGION" \
+  -H "Content-Type: application/json" \
+  -d '{"title": "Guest policy", "content": "Members can bring one guest to a Saturday run. Add the guest to your booking in the app by Friday noon."}'
+```
+
+The persona can answer from it once the document's `status` is `ready`, usually within a few minutes.
+
+## Errors
+
+Errors return JSON with an `error` message. When one field caused it, `field` names it.
+
+```json
+{
+  "error": "must be between 300 and 86400",
+  "field": "help.wait_seconds"
+}
+```
+
+| Status | Meaning | What to do |
+| --- | --- | --- |
+| `400` | The request isn't valid, or the `Region` header is missing or wrong | Correct what `error` and `field` name |
+| `401` | The token is missing, wrong, or expired | Use a valid admin token |
+| `403` | The token belongs to another network, or this admin has no access to Hana | Check the network ID and the access list |
+| `404` | Hana isn't turned on for the network, or the item doesn't exist | Check the ID, or contact [social.plus Support](https://ekoapp.atlassian.net/servicedesk/customer/portal/3) |
+| `409` | The change conflicts with the current state, for example a suggestion that was already decided or replaced | Read the item again before you retry |
+| `413` | The document is too large | Shorten the text to 200,000 characters |
+| `500`, `502` | Something went wrong on our side | Wait, then try again |
